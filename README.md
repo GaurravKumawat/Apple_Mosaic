@@ -1,0 +1,148 @@
+# Apple Music Web
+
+A production-quality Apple Music web clone: Apple Music-style dark interface with extensive frosted-glass surfaces (252px blurred sidebar with Apple Music wordmark and search, editorial Home/New feeds, 4-column song rows, floating frosted player pill with hover volume slider, frosted Up Next / Lyrics side panel, mobile header + frosted bottom player + full-screen player), monochrome Playlists, album/artist/playlist pages and synced lyrics.
+
+Interface details:
+
+- **Sidebar**: just Home, New, Playlists and Library, plus **Settings** above **Sign In**. Liked Songs, Recently Played, Downloads and your playlists all live inside **Library**.
+- **Logos**: the Apple Music wordmark (`public/logo.png`) is tinted with CSS mask for the sidebar/mobile header, and the app icon (`public/Apple Music.png`) is used for the favicon, Apple touch icon and PWA manifest.
+- **Search menu**: typing in a search field opens an Apple Music-style dark dropdown — plain text suggestions followed by rich rows with square artwork, title and a “Song · Artist” / “Album · Artist” / “Artist” subtitle. `⌘`/`↑`/`↓`/`Enter` navigate it, and no “Search for …” footer or heading is shown.
+- **Search page**: *Recently Searched* (Clear + rich artwork cards remembering the top result of each query) and a coloured *Browse Categories* tile grid.
+- **Settings**: a frosted modal opened from the sidebar (desktop and mobile drawer) with **Appearance** (5 themes, 6 accent colours, Reduce motion, reset), **Offline & Storage** (site cache status, Cache/Refresh/Clear site cache, *Auto-cache the whole site*, artwork cache stats/clear, *Cache artwork as it loads*, downloaded music summary) and **About** (shortcuts).
+- **Artwork cache**: every cover image that loads is stored in the `am-images-v1` Cache Storage bucket (shared with the service worker's cache-first image handler), so artwork is downloaded once and then appears instantly — online or offline. Cached images that are already complete when React mounts are detected synchronously by `Artwork`, so they paint on the first frame instead of waiting behind a placeholder. Covers are trimmed to keep storage bounded.
+- **Clean feeds**: YouTube Music “Radio” stations are filtered out of the hero, mixes and topic sections, so no radio banner or racy collage art appears on Home / New / Playlists.
+- **Now Playing (mobile + PC)**: tapping the desktop player pill (or swiping the mobile now-playing pill up) opens the new Now Playing experience. On phones it's an iOS-style tray with a grabber: big artwork, title/favourite(★)/more(•••) row (no “Playing from” header, no download button, no volume slider), scrubber with time + **Dolby Atmos** badge, bold transport controls and a Lyrics / Audio / Queue toolbar. Swipe down (or drag the grabber) to dismiss with a springy tray animation. On PC the same structure opens as a landscape overlay: large artwork on the left, controls on the right; the toolbar swaps the right side between Now Playing, Lyrics, Audio and Queue.
+- **Queue & AutoPlay**: the Queue screen shows the up-next list, *Add Songs to Queue*, and an **AutoPlay** (∞) section with similar songs. When the queue ends with ∞ on, the app keeps fetching similar-song radio continuations from the last track and plays forever; with no queued songs it shows *Continue Playing · AutoPlaying similar music*. The four pills are Shuffle, Repeat, Autoplay (∞) and Spatial Automix.
+- **Audio options**: the middle toolbar button opens Spatial Audio & Automix (smooth fade transitions between tracks + widening-style mix and the Dolby Atmos indicator), **Audio Quality** (Standard / High / Lossless — used for downloads; YouTube Music sources top out at 256 kbps AAC so true ALAC is not available) and **Sleep Timer** (5/15/30/45/60 min, End of Track, countdown + gentle fade-out pause).
+- **Tighter track handoff**: the next stream is preloaded near the end of each track, and Spatial/Automix fades the outgoing track out and the incoming track in.
+- **Word-by-word lyrics**: lyrics are fetched from **Lastwave Lyrics** (`clashgram.org/v1/lyrics`), which provides TTML-based per-word timings. The active line fills each word smoothly from dim to bright in real time using the live audio clock (requestAnimationFrame), with background-vocal lines shown smaller/dimmer. Tracks without word timing use line-synced lyrics (Lastwave line sync or LRCLIB as fallback), and tracks absent from Lastwave fall back to LRCLIB.
+- **Player pill**: fully rounded frosted pill; hovering the speaker icon slides out the frosted volume slider.
+- **Mobile action tray**: the `•••` button on the mobile mini player slides up a frosted bottom sheet with every track action; drag the handle down (or tap outside) to dismiss. The full-screen player’s `•••` opens the same tray.
+- **Download promo**: 10 seconds after opening the site, a one-time Apple Music-style sheet appears (built around `public/downloadpopup.png` with the collage hero, wordmark, “Download Feature is now available” headline, a short description and a blue **Start Listening** button). The **X** button (or Esc / backdrop) closes it; **Start Listening** closes it, goes to Home and starts playing if nothing is queued. It is shown only once per browser.
+- **Quiet actions**: liking, queueing, downloading, copying links and similar actions happen without success toasts — only errors show a small frosted alert.
+
+Audio metadata and recommendations come from YouTube Music (via public proxy APIs), artwork from the iTunes / Apple Music catalogue, word-synced lyrics from **Lastwave Lyrics** (with LRCLIB line-synced fallback), and full-track downloads are produced on the server by **yt-dlp**.
+
+## Run it
+
+```bash
+npm install
+npm run build      # tsc + vite build + injects the PWA precache manifest into dist/sw.js
+npm start          # serves the production build on http://localhost:8787
+```
+
+- Desktop: `http://localhost:8787`
+- Phone on the same Wi-Fi: `http://<your-lan-ip>:8787` (e.g. `http://192.168.0.106:8787`)
+- Dev mode: `npm run dev` (API on `:8787`, Vite on `:5173`). The service worker is only registered in production builds.
+
+## Downloads & offline listening
+
+Every track's `•••` menu (song rows, album/playlist pages, right-click, player dock, mobile mini-player tray, mobile full-screen player) has two download options:
+
+| Option | What it does |
+| --- | --- |
+| **Download .m4a File** | Streams the full AAC (itag 140) `.m4a` from `/api/download/:id` as a normal browser file download (`Artist - Title.m4a`, Range supported). |
+| **Save for Offline** | Fetches the same `.m4a` and stores it (plus metadata and cover thumbnail) as Blobs in IndexedDB (`am-offline`), so the track plays with **zero network**. |
+
+How the server produces files (`server/download.mjs`):
+
+1. **yt-dlp** (bundled at `bin/yt-dlp.exe`, or `YTDLP_PATH`, or `yt-dlp` on `PATH`) extracts format 140 directly as `.m4a`.
+2. If yt-dlp is missing or YouTube rejects the request, it falls back to the same proxy relay chain used for streaming (`server/stream.mjs`).
+3. Finished files are cached on disk in `.cache/downloads` (or `DOWNLOAD_CACHE_DIR`) for 7 days, so repeat downloads are instant. At most two yt-dlp processes run at once.
+
+To update yt-dlp later: `bin\yt-dlp.exe -U` or replace `bin/yt-dlp.exe` with a newer release.
+
+Manage saved tracks in **Library → Downloads**: play/shuffle the collection, see sizes and total storage, remove individual downloads, or right-click / `•••` for queue options.
+
+### Bulk library download (multiple tagged `.m4a` files)
+
+In **Liked Songs**, **Recently Played** and your **user playlists**, press **Select** to enter multi-select mode, tick songs (or **Select All**), then press **Download .m4a (N)** in the floating action bar.
+
+- The server streams a single ZIP (`<list name> - N songs.zip`) containing one `.m4a` per selected track, processed in the background so the browser’s download manager shows progress.
+- Every file is tagged for Apple Music compatibility:
+  - `title`, `artist`, `album`, `album artist`, `date` (year) and `track` number (from the album details when available),
+  - high-resolution Apple Music artwork from the iTunes catalogue embedded directly as the front cover (`attached_pic`, MJPEG),
+  - plain lyrics from LRCLIB embedded as the lyrics tag.
+- Audio is copied without re-encoding (`-c:a copy`). Tagged files are cached in `.cache/tagged` (override with `TAGGED_CACHE_DIR`), and ffmpeg is bundled through `@ffmpeg-installer/ffmpeg` (override with `FFMPEG_PATH`).
+- Any track that fails is skipped and listed in `Failed downloads.txt` inside the ZIP instead of aborting the whole download.
+- **Gentle randomised pacing**: tracks are processed strictly one at a time with human-like random intervals so bulk jobs don’t trip YouTube / iTunes / LRCLIB rate limits:
+  - between tracks that need network work: a random **8–20 s** gap,
+  - every **5** non-cached tracks: an extra random **30–55 s** cooldown pause,
+  - between already-tagged cached files: a tiny **0.25–0.9 s** jitter (no network is touched).
+  - Pauses abort immediately if the browser cancels the download; all values are configurable with the `BULK_*` environment variables listed below.
+
+## Offline site
+
+The app is a PWA-style offline shell:
+
+- `public/sw.js` is a service worker that precaches the app shell (from a build-time manifest injected into `dist/sw.js` by `scripts/inject-sw.mjs`) and caches static assets at runtime. Navigations are network-first with the cached shell as fallback; artwork images (`/api/img`, mzstatic, ytimg, googleusercontent) are served cache-first from `am-images-v1`; other `/api/*` is never intercepted.
+- `src/store/offline.ts` tracks connectivity and cache status. All site-cache controls live in **Settings → Offline & Storage** (there is no offline banner on Library or Downloads): status with progress, **Cache Site / Refresh Cache**, **Clear Site Cache**, and **Auto-cache the whole site**. When auto-cache is on, the whole app shell is saved in the background on first load and whenever it is missing. While disconnected, the desktop sidebar shows an *"Offline — downloads only"* indicator.
+- **Artwork cache**: `src/lib/imageCache.ts` observes every `<img>` load (plus the service worker's image handler) and stores covers in `am-images-v1`; stats and **Clear Artwork Cache** are in Settings, and the *Cache artwork as it loads* toggle can disable it.
+- When offline:
+  - The app opens from the service worker cache (reload / reopen works).
+  - Saved downloads play from IndexedDB Blobs; liked songs, recently played, user playlists and the download list keep working.
+  - Pages that need fresh data (Home, New, Playlists, Search, editorial pages) show a friendly *"You're offline"* state with a shortcut to Downloads.
+  - Non-downloaded tracks show *"You're offline — only downloaded music can be played."*
+- Downloaded music and the site cache are per browser/device — each phone or computer keeps its own copies.
+- The offline site feature requires the production build (`npm run build && npm start`), since the service worker is skipped in Vite dev mode. Browsers also require `localhost` or HTTPS (or a LAN HTTP origin, which Chrome allows for service workers on private IPs in most cases — if a phone browser refuses to register the SW on plain HTTP, offline downloads still work; only the offline app shell needs the SW).
+
+## Project layout
+
+```
+server/
+  index.mjs      Express API + static dist serving (SPA fallback)
+  ytmusic.mjs    InnerTube metadata, curated editorial feeds, search
+  stream.mjs     Invidious companion race → Cobalt → same-origin relay
+  download.mjs   yt-dlp download engine + disk cache + relay fallback
+  tagger.mjs     Embeds metadata, iTunes artwork and plain lyrics into .m4a via ffmpeg
+  bulk.mjs       Streaming ZIP writer for bulk library downloads
+  media.mjs      Artwork (iTunes + Apple Music page fallback) & lyrics (Lastwave word sync + LRCLIB fallback)
+  cache.mjs      TTL cache + fetch helpers
+src/
+  store/player.ts      Audio engine, queue, offline blob playback, Media Session
+  store/downloads.ts   IndexedDB offline downloads
+  store/offline.ts     Connectivity + site cache state
+  store/settings.ts    Persisted theme / accent / caching preferences
+  store/library.ts     Liked songs, recent, user playlists, search history + highlight cards (localStorage)
+  lib/imageCache.ts    Persistent artwork cache (Cache Storage) + stats/clear
+  components/SettingsModal.tsx
+  pages/Downloads.tsx  Library → Downloads UI
+public/
+  sw.js, manifest.webmanifest, logo.png (wordmark), Apple Music.png (app icon), favicon.svg
+scripts/inject-sw.mjs   Post-build SW manifest/cache-version injection
+bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
+```
+
+## API quick reference
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/download/:id?title=&artist=&quality=` | Download full `.m4a` (yt-dlp → relay fallback, Range supported, `X-Download-Source` header; `quality=standard\|high\|lossless`) |
+| `POST /api/download/bulk` | Bulk download ZIP of tagged `.m4a` files. Body (JSON or form): `tracks` = array of track objects, `name` = archive/list name, `quality` |
+| `GET /api/audio/:id` | Range-aware streaming relay |
+| `GET /api/stream/:id` | Stream candidate list |
+| `GET /api/autoplay/:id` | Endless Autoplay / Continue Playing radio (`{ tracks }`) seeded from a video id |
+| `GET /api/home`, `/api/new`, `/api/playlists`, `/api/mood` | Editorial feeds |
+| `GET /api/search?q=` | Search (top, songs, albums, artists, playlists) |
+| `GET /api/suggest?q=` | Live suggestions: `{ suggestions: string[], items: rich song/album/artist/playlist rows }` |
+| `GET /api/album/:id`, `/api/playlist/:id`, `/api/artist/:id` | Detail pages |
+| `GET /api/artwork?kind=song\|album\|artist&title=&artist=&album=` | Official artwork |
+| `GET /api/lyrics?title=&artist=&album=&duration=&id=` | Word/line-synced lyrics from Lastwave Lyrics (using `yt_id` when `id` is given), falling back to LRCLIB |
+| `GET /api/img?u=` | Same-origin image proxy (YouTube/Google thumbnails) |
+| `GET /api/health` | Health probe used for connectivity detection |
+
+## Environment variables
+
+- `PORT` (default `8787`)
+- `YTDLP_PATH` — custom yt-dlp executable
+- `YTDLP_COOKIES` — optional Netscape-format `cookies.txt` file for an authenticated (Premium) YouTube session. This unlocks genuine 256 kbps AAC (itag 141) downloads where YouTube offers them. Alternatively save the file as `bin/cookies.txt` or `cookies.txt` in the project root. Without cookies, YouTube anonymously serves at most ~130 kbps AAC (itag 140); nothing is ever transcoded/upscaled, audio is copied as-is (`-c:a copy`).
+- `DOWNLOAD_CACHE_DIR` — where downloaded `.m4a` files are cached
+- `INVIDIOUS_INSTANCES`, `COBALT_INSTANCES` — override proxy lists for streaming/download fallback
+- `LASTWAVE_API_BASE` — override the Lastwave Lyrics API base URL (default `https://clashgram.org`)
+- `TAGGED_CACHE_DIR` — where bulk-download tagged `.m4a` files are cached (default `.cache/tagged`)
+- `FFMPEG_PATH` — custom ffmpeg executable for embedding metadata/artwork/lyrics (defaults to the bundled `@ffmpeg-installer/ffmpeg` binary)
+- Bulk pacing: `BULK_MIN_INTERVAL_MS` (8000), `BULK_MAX_INTERVAL_MS` (20000), `BULK_PAUSE_EVERY` (5), `BULK_PAUSE_MIN_MS` (30000), `BULK_PAUSE_MAX_MS` (55000), `BULK_CACHED_MIN_MS` (250), `BULK_CACHED_MAX_MS` (900)
+
+## Credits
+
+- Word-synced lyrics: [Lastwave Lyrics](https://clashgram.org) ([source](https://github.com/Clash-Projects/LastWaveLyricsAPI)), with line-synced fallback from [LRCLIB](https://lrclib.net). Lyrics belong to their respective owners.
