@@ -1,0 +1,24 @@
+{
+  "name": "Apple Music Web",
+  "short_name": "Music",
+  "description": "A fluid, frosted-glass Apple Music web player.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0c",
+  "theme_color": "#0b0b0d",
+  "icons": [
+    {
+      "src": "/Apple%20Music.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/Apple%20Music.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

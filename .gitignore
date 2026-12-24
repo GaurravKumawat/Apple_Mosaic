@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Runtime caches (downloaded/tagged audio etc.)
+.cache/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local environment / secrets
+.env
+.env.*
+cookies.txt
+bin/cookies.txt
+
+# OS / editor files
+.DS_Store
+Thumbs.db
