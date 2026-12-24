@@ -21,11 +21,32 @@ const app = express();
 app.disable('x-powered-by');
 app.use(compression());
 
-// Permissive CORS for the JSON API so the frontend can also be hosted separately.
+// CORS for split hosting (e.g. Vercel frontend + separate Docker backend).
+// CORS_ORIGINS is a comma-separated allowlist of frontend origins; unset or `*`
+// allows any origin. The API is public and cookie-free, so this is safe by default.
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || '*')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const ALLOW_ANY_ORIGIN = !CORS_ORIGINS.length || CORS_ORIGINS.includes('*');
+const EXPOSED_HEADERS = 'Content-Disposition, Content-Length, Content-Range, Accept-Ranges, X-Download-Source';
+
 app.use('/api', (req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+  if (ALLOW_ANY_ORIGIN) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else {
+    // Responses depend on Origin; keep browser/CDN caches keyed per origin so a
+    // no-Origin image/download load never poisons a later CORS fetch.
+    res.vary('Origin');
+    if (origin && CORS_ORIGINS.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+    }
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] || 'Content-Type, Range');
+  res.setHeader('Access-Control-Expose-Headers', EXPOSED_HEADERS);
+  res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });

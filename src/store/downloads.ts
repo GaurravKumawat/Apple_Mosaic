@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { Track } from '../types';
 import { toast } from './ui';
 import { imgUrl } from '../lib/img';
+import { apiUrl } from '../lib/apiBase';
 import { useOfflineStore } from './offline';
 import { useSettingsStore } from './settings';
 
@@ -119,7 +120,7 @@ function downloadUrl(track: Track): string {
       .join(', '),
     quality: useSettingsStore.getState().quality,
   });
-  return `/api/download/${encodeURIComponent(track.id)}?${params.toString()}`;
+  return apiUrl(`/api/download/${encodeURIComponent(track.id)}?${params.toString()}`);
 }
 
 async function fetchThumbBlob(track: Track): Promise<Blob | null> {

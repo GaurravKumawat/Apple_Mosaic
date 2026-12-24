@@ -1,0 +1,6 @@
+# Container/reverse-proxy files must stay LF even on Windows checkouts.
+Dockerfile text eol=lf
+Caddyfile text eol=lf
+docker-compose.yml text eol=lf
+.dockerignore text eol=lf
+.env.example text eol=lf

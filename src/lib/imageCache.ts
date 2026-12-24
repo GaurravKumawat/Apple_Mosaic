@@ -1,4 +1,5 @@
 import { useSettingsStore } from '../store/settings';
+import { isApiUrl } from './apiBase';
 
 /**
  * Persistent artwork cache (Cache Storage, shared with the service worker).
@@ -19,8 +20,9 @@ export function isCacheableImageUrl(raw?: string | null): boolean {
   try {
     const url = new URL(raw, location.origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    if (isApiUrl(url, '/api/img')) return true;
     if (url.origin === location.origin) {
-      return url.pathname === '/api/img' || /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(url.pathname);
+      return /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(url.pathname);
     }
     return IMAGE_HOST_RE.test(url.hostname);
   } catch {

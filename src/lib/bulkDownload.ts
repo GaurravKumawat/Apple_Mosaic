@@ -1,5 +1,6 @@
 import type { Track } from '../types';
 import { useSettingsStore } from '../store/settings';
+import { apiUrl } from './apiBase';
 
 const MAX_TRACKS = 150;
 
@@ -39,7 +40,7 @@ export function startBulkDownload(tracks: Track[], name = 'Apple Music'): boolea
   const form = document.createElement('form');
   form.id = 'am-bulk-dl-form';
   form.method = 'POST';
-  form.action = '/api/download/bulk';
+  form.action = apiUrl('/api/download/bulk');
   form.target = 'am-bulk-dl-frame';
   form.style.display = 'none';
 

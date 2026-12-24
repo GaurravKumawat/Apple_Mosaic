@@ -282,7 +282,6 @@ async function pipeUpstream(upstream, req, res) {
   const headers = {
     'Content-Type': upstream.headers.get('content-type') || 'audio/mp4',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
   };
   for (const h of ['content-length', 'content-range', 'accept-ranges', 'content-disposition']) {
     const v = upstream.headers.get(h);
@@ -433,7 +432,6 @@ export async function relayAudio(req, res) {
         res.setHeader('Accept-Ranges', 'none');
         res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Access-Control-Allow-Origin', '*');
         res.status(200);
         const nodeStream = Readable.fromWeb(upstream.body);
         nodeStream.on('error', () => res.destroy());

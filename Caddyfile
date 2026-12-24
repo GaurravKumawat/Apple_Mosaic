@@ -1,0 +1,6 @@
+{$BACKEND_DOMAIN:localhost} {
+	reverse_proxy api:8787 {
+		# Stream audio and bulk ZIPs immediately instead of buffering them.
+		flush_interval -1
+	}
+}

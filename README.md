@@ -35,6 +35,36 @@ npm start          # serves the production build on http://localhost:8787
 - Phone on the same Wi-Fi: `http://<your-lan-ip>:8787` (e.g. `http://192.168.0.106:8787`)
 - Dev mode: `npm run dev` (API on `:8787`, Vite on `:5173`). The service worker is only registered in production builds.
 
+## Deploy (Vercel frontend + Docker backend)
+
+Vercel serves the static Vite build; the Node API, yt-dlp downloads and long-running bulk ZIP jobs run on a persistent Linux Docker host. The repo includes `Dockerfile`, `docker-compose.yml` and `Caddyfile` for the backend.
+
+### 1. Deploy the backend (VPS with Docker Compose)
+
+On a Linux server with Docker + Compose and a DNS record pointing at it:
+
+```bash
+cp .env.example .env
+# Edit .env: set BACKEND_DOMAIN=api.yourdomain.com
+# and CORS_ORIGINS=https://apple-mosaic.vercel.app
+docker compose --profile https up -d --build
+```
+
+- `https://BACKEND_DOMAIN/api/health` should return `{"ok":true,...}`. Caddy obtains and renews the HTTPS certificate automatically; ports 80 and 443 must be open.
+- Downloaded/tagged files are cached in the `am-cache` volume (`/app/.cache`), so rebuilds and restarts keep them.
+- For a local or plain-HTTP run, `docker compose up -d --build` exposes `http://localhost:8787`.
+- The same `Dockerfile` works on managed Docker hosts (Railway, Render, Fly.io): set `CORS_ORIGINS` to the Vercel URL, attach a persistent volume at `/app/.cache`, and use the HTTPS URL those platforms provide. A VPS is preferable for bulk ZIP downloads because it has no PaaS request timeout and no idle spin-down.
+- The image bundles Linux `yt-dlp` and `ffmpeg`. Optional YouTube cookies can be mounted at `/app/bin/cookies.txt` (see the commented line in `docker-compose.yml`).
+- Datacenter IPs may be challenged by YouTube more often than a home connection; downloads fall back to the relay chain automatically, and cookies/residential IPs make direct yt-dlp downloads more reliable.
+
+### 2. Point Vercel at the backend
+
+In the Vercel project, open **Settings → Environment Variables** and add:
+
+- `VITE_API_BASE_URL` = `https://api.yourdomain.com` (no `/api` suffix; use `http://localhost:8787` only for local split testing)
+
+Then redeploy the project. Vite bakes this value in at build time; search, streaming, artwork, lyrics, single downloads and bulk ZIPs go to the Docker backend while the UI stays on Vercel. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`.
+
 ## Downloads & offline listening
 
 Every track's `•••` menu (song rows, album/playlist pages, right-click, player dock, mobile mini-player tray, mobile full-screen player) has two download options:
@@ -134,6 +164,8 @@ bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
 ## Environment variables
 
 - `PORT` (default `8787`)
+- `VITE_API_BASE_URL` — frontend build-time backend origin for split hosting (e.g. `https://api.yourdomain.com`, no `/api` suffix). Empty means same-origin / Vite dev proxy.
+- `CORS_ORIGINS` — comma-separated list of frontend origins allowed to call the API (default `*`). Set to `https://apple-mosaic.vercel.app` in production, plus any preview URLs you use.
 - `YTDLP_PATH` — custom yt-dlp executable
 - `YTDLP_COOKIES` — optional Netscape-format `cookies.txt` file for an authenticated (Premium) YouTube session. This unlocks genuine 256 kbps AAC (itag 141) downloads where YouTube offers them. Alternatively save the file as `bin/cookies.txt` or `cookies.txt` in the project root. Without cookies, YouTube anonymously serves at most ~130 kbps AAC (itag 140); nothing is ever transcoded/upscaled, audio is copied as-is (`-c:a copy`).
 - `DOWNLOAD_CACHE_DIR` — where downloaded `.m4a` files are cached

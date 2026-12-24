@@ -3,6 +3,7 @@ import type {
   PlaylistCard, PlaylistDetail, PlaylistsData, SearchResults, StreamInfo, SuggestResponse, Track,
 } from '../types';
 import { useOfflineStore } from '../store/offline';
+import { apiUrl } from './apiBase';
 
 export class ApiError extends Error {
   status: number;
@@ -15,7 +16,7 @@ export class ApiError extends Error {
 export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { signal, headers: { Accept: 'application/json' } });
+    res = await fetch(apiUrl(`/api${path}`), { signal, headers: { Accept: 'application/json' } });
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
     useOfflineStore.getState().markOffline();
@@ -69,8 +70,15 @@ export async function resolveStream(videoId: string, force = false): Promise<Str
   if (!force && pending) return pending;
   const p = apiGet<StreamInfo>(`/stream/${enc(videoId)}`)
     .then((info) => {
-      streamCache.set(videoId, { at: Date.now(), info });
-      return info;
+      // Backend-relative candidates (e.g. `/api/audio/:id`) must point at the
+      // backend origin when the frontend and API are hosted separately.
+      const candidates = (info.candidates || []).map((c) => ({
+        ...c,
+        url: c.url?.startsWith('/api/') ? apiUrl(c.url) : c.url,
+      }));
+      const resolved = { ...info, candidates };
+      streamCache.set(videoId, { at: Date.now(), info: resolved });
+      return resolved;
     })
     .finally(() => inflight.delete(videoId));
   inflight.set(videoId, p);

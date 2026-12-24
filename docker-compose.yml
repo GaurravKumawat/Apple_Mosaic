@@ -1,0 +1,45 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: apple-mosaic-api:latest
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      DOWNLOAD_CACHE_DIR: /app/.cache/downloads
+      TAGGED_CACHE_DIR: /app/.cache/tagged
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    volumes:
+      - am-cache:/app/.cache
+      # Optional authenticated YouTube cookies (256 kbps AAC where offered):
+      # - ./cookies.txt:/app/bin/cookies.txt:ro
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8787}:8787"
+
+  # HTTPS reverse proxy for a VPS. Enable with:
+  #   docker compose --profile https up -d --build
+  # after pointing BACKEND_DOMAIN's DNS record at this server.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      BACKEND_DOMAIN: ${BACKEND_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  am-cache:
+  caddy-data:
+  caddy-config:

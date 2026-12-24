@@ -1,4 +1,5 @@
 import type { AlbumCard, PlaylistCard, Track } from '../types';
+import { apiUrl } from './apiBase';
 
 /**
  * Artwork resolver.
@@ -126,7 +127,7 @@ async function fetchArtwork(q: ArtQuery): Promise<string | null> {
     album: q.album || '',
     kind: q.kind || 'song',
   });
-  const res = await fetch(`/api/artwork?${params.toString()}`);
+  const res = await fetch(apiUrl(`/api/artwork?${params.toString()}`));
   if (!res.ok) return null;
   const data = (await res.json()) as { url?: string | null };
   return data.url || null;
