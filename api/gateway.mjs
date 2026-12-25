@@ -3,6 +3,10 @@
  * image proxy run here (close to the frontend), while the Docker/Render backend
  * is kept for yt-dlp downloads and audio relay fallback.
  *
+ * Every `/api/*` request is rewritten here by `vercel.json` (Vercel's
+ * zero-config `api/` functions only match one path segment, so nested routes
+ * like `/api/album/:id` are forwarded via the `__am_path` query parameter).
+ *
  * The same routes stay available on the Express server for local development
  * and combined/self-hosted deployments.
  */
@@ -163,6 +167,13 @@ export default async function handler(req, res) {
   if (req.method !== 'GET') return sendError(res, 405, 'Method not allowed');
 
   const url = new URL(req.url || '/', 'http://localhost');
+  // `vercel.json` rewrites `/api/:path*` to `/api/gateway?__am_path=:path*`;
+  // rebuild the original API pathname so the router below stays unchanged.
+  const rewrittenPath = url.searchParams.get('__am_path');
+  if (rewrittenPath !== null) {
+    url.pathname = `/api/${rewrittenPath.replace(/^\/+/, '')}`;
+    url.searchParams.delete('__am_path');
+  }
   try {
     await route(req, res, url);
   } catch (err) {

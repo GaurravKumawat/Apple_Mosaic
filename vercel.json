@@ -2,11 +2,15 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["bom1"],
   "functions": {
-    "api/[...path].js": {
+    "api/gateway.mjs": {
       "maxDuration": 30
     }
   },
   "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/gateway?__am_path=:path*"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
