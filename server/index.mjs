@@ -302,6 +302,9 @@ if (fs.existsSync(DIST)) {
   });
 }
 
+import { searchDiag } from './searchdiag.mjs';
+app.get('/api/search-diag', wrap(async (req, res) => res.json(await searchDiag())));
+
 // 404 for unknown API routes
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -319,5 +322,3 @@ app.listen(PORT, () => {
   console.log(`    API:  http://localhost:${PORT}/api/health`);
   if (!fs.existsSync(DIST)) console.log('    (frontend dev server expected on http://localhost:5173)\n');
 });
-import { searchDiag } from './searchdiag.mjs';
-app.get('/api/search-diag', wrap(async (req, res) => res.json(await searchDiag())));
