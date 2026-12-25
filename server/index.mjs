@@ -9,7 +9,7 @@ import {
 import { getStream, relayAudio, instanceStatus } from './stream.mjs';
 import { findArtwork, getLyrics } from './media.mjs';
 import { getAudioFile, buildDownloadFilename } from './download.mjs';
-import { TTLCache, fetchWithTimeout } from './cache.mjs';
+import { getProxiedImage } from './imgproxy.mjs';
 import { streamBulkZip } from './bulk.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,88 +167,13 @@ app.get('/api/artwork', wrap(async (req, res) => {
 }));
 
 // Image proxy for artwork that lacks CORS headers (e.g. YouTube Music "radio art").
-const imgCache = new TTLCache(600);
-const IMG_HOSTS = new Set([
-  'music.youtube.com',
-  'yt3.googleusercontent.com',
-  'yt3.ggpht.com',
-  'i.ytimg.com',
-  'lh3.googleusercontent.com',
-  'is1-ssl.mzstatic.com',
-  'is2-ssl.mzstatic.com',
-  'is3-ssl.mzstatic.com',
-  'is4-ssl.mzstatic.com',
-  'is5-ssl.mzstatic.com',
-]);
-const imgInflight = new Map();
-
-// Google's thumbnail URLs accept an on-the-fly resize directive. Cards render at
-// ~200 CSS px (≈400 device px on retina), so ask for 400px variants instead of
-// the full 544px images to cut bytes and upstream latency.
-function shrinkGoogleThumb(url) {
-  if (url.hostname !== 'yt3.googleusercontent.com' && url.hostname !== 'yt3.ggpht.com' && url.hostname !== 'lh3.googleusercontent.com') {
-    return url;
-  }
-  const shrunk = url.href.replace(/=w\d+-h\d+(-[a-z0-9,-]+)?$/i, '=w400-h400$1');
-  return shrunk !== url.href ? new URL(shrunk) : url;
-}
-
-async function fetchImage(url) {
-  const upstream = await fetchWithTimeout(url.href, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      Referer: 'https://music.youtube.com/',
-      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-    },
-  }, 12000);
-  if (!upstream.ok) {
-    upstream.body?.cancel?.().catch(() => {});
-    const err = new Error(`Upstream responded ${upstream.status}`);
-    err.status = upstream.status === 404 ? 404 : 502;
-    throw err;
-  }
-  const type = upstream.headers.get('content-type') || 'image/jpeg';
-  if (!/^image\//i.test(type)) {
-    upstream.body?.cancel?.().catch(() => {});
-    const err = new Error('Upstream did not return an image');
-    err.status = 502;
-    throw err;
-  }
-  const buf = Buffer.from(await upstream.arrayBuffer());
-  return { buf, type };
-}
-
 app.get('/api/img', wrap(async (req, res) => {
-  const raw = str(req.query.u);
-  let url;
+  let hit;
   try {
-    url = new URL(raw);
-  } catch {
-    return res.status(400).json({ error: 'Invalid image url' });
-  }
-  const hostOk =
-    url.protocol === 'https:' &&
-    IMG_HOSTS.has(url.hostname) &&
-    (url.hostname !== 'music.youtube.com' || url.pathname.startsWith('/image/'));
-  if (!hostOk) return res.status(400).json({ error: 'Image host not allowed' });
-  const key = shrinkGoogleThumb(url).href;
-  let hit = imgCache.get(key);
-  if (!hit) {
-    let pending = imgInflight.get(key);
-    if (!pending) {
-      pending = fetchImage(new URL(key))
-        .then((result) => {
-          imgCache.set(key, result, 6 * 60 * 60_000);
-          return result;
-        })
-        .finally(() => imgInflight.delete(key));
-      imgInflight.set(key, pending);
-    }
-    try {
-      hit = await pending;
-    } catch (err) {
-      return res.status(err.status || 502).json({ error: 'Image fetch failed' });
-    }
+    hit = await getProxiedImage(str(req.query.u));
+  } catch (err) {
+    if (err?.status === 400) return res.status(400).json({ error: err.message });
+    return res.status(err?.status || 502).json({ error: 'Image fetch failed' });
   }
   res.setHeader('Content-Type', hit.type);
   res.setHeader('Cache-Control', 'public, max-age=86400, immutable');

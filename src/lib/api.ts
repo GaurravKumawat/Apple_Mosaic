@@ -3,7 +3,7 @@ import type {
   PlaylistCard, PlaylistDetail, PlaylistsData, SearchResults, StreamInfo, SuggestResponse, Track,
 } from '../types';
 import { useOfflineStore } from '../store/offline';
-import { apiUrl } from './apiBase';
+import { apiUrl, webApiUrl } from './apiBase';
 
 export class ApiError extends Error {
   status: number;
@@ -16,7 +16,7 @@ export class ApiError extends Error {
 export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(apiUrl(`/api${path}`), { signal, headers: { Accept: 'application/json' } });
+    res = await fetch(webApiUrl(`/api${path}`), { signal, headers: { Accept: 'application/json' } });
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
     useOfflineStore.getState().markOffline();

@@ -1,4 +1,4 @@
-import { apiUrl } from './apiBase';
+import { webApiUrl } from './apiBase';
 
 /**
  * Route artwork through the backend image proxy. YouTube / Google hosts throttle
@@ -16,11 +16,11 @@ const PROXY_HOSTS = new Set([
 
 export function imgUrl(u?: string | null): string {
   if (!u) return '';
-  if (u.startsWith('/api/img')) return apiUrl(u);
+  if (u.startsWith('/api/img')) return webApiUrl(u);
   try {
     const parsed = new URL(u);
     if (parsed.protocol === 'https:' && PROXY_HOSTS.has(parsed.hostname)) {
-      return apiUrl(`/api/img?u=${encodeURIComponent(u)}`);
+      return webApiUrl(`/api/img?u=${encodeURIComponent(u)}`);
     }
   } catch {
     /* not an absolute URL – use as-is */

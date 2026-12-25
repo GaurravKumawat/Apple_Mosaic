@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { toast } from './ui';
 import { useSettingsStore } from './settings';
-import { apiUrl } from '../lib/apiBase';
+import { webApiUrl } from '../lib/apiBase';
 /**
  * Connectivity + offline-site cache state.
  *
@@ -182,7 +182,7 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
     const check = () => {
       const ctrl = new AbortController();
       const timer = window.setTimeout(() => ctrl.abort(), 4000);
-      fetch(apiUrl('/api/health'), { signal: ctrl.signal, cache: 'no-store' })
+      fetch(webApiUrl('/api/health'), { signal: ctrl.signal, cache: 'no-store' })
         .then((r) => {
           if (r.ok) get().markOnline();
           else get().markOffline();
