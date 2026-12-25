@@ -62,5 +62,28 @@ export async function searchDiag() {
   out.web = await probe('WEB', 'search', { clientName: 'WEB', clientVersion: '2.20241201.01.00', hl: 'en', gl: 'US' }, { Origin: 'https://www.youtube.com', Referer: 'https://www.youtube.com/' });
   out.androidMusic = await probe('ANDROID_MUSIC', 'search', { clientName: 'ANDROID_MUSIC', clientVersion: '7.27.52', androidSdkVersion: 34, osName: 'Android', osVersion: '14', hl: 'en', gl: 'US' }, { 'User-Agent': 'com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US) gzip', Origin: '', Referer: '' });
   out.iosMusic = await probe('IOS_MUSIC', 'search', { clientName: 'IOS_MUSIC', clientVersion: '7.27.1', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.1.0.22B83', hl: 'en', gl: 'US' }, { 'User-Agent': 'com.google.ios.youtube/7.27.1 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)', Origin: '', Referer: '' });
+  for (const [label, url] of [
+    ['searchHtml', 'https://music.youtube.com/search?q=Taylor+Swift'],
+    ['ytHtml', 'https://www.youtube.com/results?search_query=Taylor+Swift'],
+  ]) {
+    const t = Date.now();
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(15000) });
+      const html = await r.text();
+      out[label] = {
+        label, status: r.status, ms: Date.now() - t, bytes: html.length,
+        title: (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '',
+        sorry: /Sorry\.\.\.|unusual traffic|not a robot/i.test(html),
+        videoIds: (html.match(/videoId/g) || []).length,
+        musicListItems: (html.match(/musicResponsiveListItemRenderer/g) || []).length,
+        ytInitialData: html.includes('ytInitialData'),
+        initialData: html.includes('initialData'),
+        artistText: (html.match(/Taylor Swift/g) || []).length,
+        snippet: html.replace(/\s+/g, ' ').slice(0, 140),
+      };
+    } catch (e) {
+      out[label] = { label, err: String(e).slice(0, 160), ms: Date.now() - t };
+    }
+  }
   return out;
 }
