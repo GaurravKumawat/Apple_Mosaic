@@ -6,12 +6,14 @@ import { MediaCard } from '../components/MediaCard';
 import { Skeleton, ErrorState, EmptyState } from '../components/Skeleton';
 import { playCard } from '../lib/play';
 import { pluralize } from '../lib/format';
+import { useSettingsStore } from '../store/settings';
 
 export function Mood() {
   const [params] = useSearchParams();
   const moodParams = params.get('params') || '';
   const name = params.get('name') || 'Mood';
-  const { data, loading, error, retry } = useAsync((signal) => api.mood(moodParams, name), [moodParams, name]);
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const { data, loading, error, retry } = useAsync((signal) => api.mood(moodParams, name), [moodParams, name, cleanMode]);
 
   if (!moodParams) return <ErrorState message="No mood selected." />;
 

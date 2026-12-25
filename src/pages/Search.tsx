@@ -11,6 +11,7 @@ import { SongList } from '../components/SongList';
 import { Artwork } from '../components/Artwork';
 import { Skeleton, ErrorState, EmptyState } from '../components/Skeleton';
 import { useLibraryStore } from '../store/library';
+import { useSettingsStore } from '../store/settings';
 import type { RecentSearchHighlight } from '../types';
 
 function RecentSearchCard({ query, highlight }: { query: string; highlight?: RecentSearchHighlight }) {
@@ -61,7 +62,8 @@ function RecentSearchCard({ query, highlight }: { query: string; highlight?: Rec
 function SearchLanding() {
   const history = useLibraryStore((s) => s.searchHistory);
   const highlights = useLibraryStore((s) => s.searchHighlights);
-  const { data } = useAsync(() => api.playlists(), []);
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const { data } = useAsync(() => api.playlists(), [cleanMode]);
 
   return (
     <div className="page-enter px-4 pb-14 pt-4 sm:px-8 lg:pt-6">
@@ -107,9 +109,10 @@ function SearchLanding() {
 export function Search() {
   const [params] = useSearchParams();
   const q = (params.get('q') || '').trim();
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
   const { data, loading, error, retry } = useAsync(
     (signal) => (q ? api.search(q, signal) : Promise.resolve(null)),
-    [q],
+    [q, cleanMode],
   );
 
   // Remember the top result so "Recently Searched" shows a rich artwork card.

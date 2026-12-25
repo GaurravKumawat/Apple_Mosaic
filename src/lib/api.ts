@@ -3,6 +3,7 @@ import type {
   PlaylistCard, PlaylistDetail, PlaylistsData, SearchResults, StreamInfo, SuggestResponse, Track,
 } from '../types';
 import { useOfflineStore } from '../store/offline';
+import { useSettingsStore } from '../store/settings';
 import { apiUrl, webApiUrl } from './apiBase';
 
 export class ApiError extends Error {
@@ -38,13 +39,22 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
 
 const enc = encodeURIComponent;
 
+/** Append the persisted Clean Mode to metadata requests so the server can filter. */
+function cleanQuery(separator: '?' | '&' = '?'): string {
+  const mode = useSettingsStore.getState().cleanMode;
+  return mode && mode !== 'off' ? `${separator}clean=${mode}` : '';
+}
+
 export const api = {
-  home: () => apiGet<HomeData>('/home'),
-  newReleases: () => apiGet<NewData>('/new'),
-  playlists: () => apiGet<PlaylistsData>('/playlists'),
-  mood: (params: string, name: string) => apiGet<MoodData>(`/mood?params=${enc(params)}&name=${enc(name)}`),
-  search: (q: string, signal?: AbortSignal) => apiGet<SearchResults>(`/search?q=${enc(q)}`, signal),
-  suggest: (q: string, signal?: AbortSignal) => apiGet<SuggestResponse>(`/suggest?q=${enc(q)}`, signal),
+  home: () => apiGet<HomeData>(`/home${cleanQuery()}`),
+  newReleases: () => apiGet<NewData>(`/new${cleanQuery()}`),
+  playlists: () => apiGet<PlaylistsData>(`/playlists${cleanQuery()}`),
+  mood: (params: string, name: string) =>
+    apiGet<MoodData>(`/mood?params=${enc(params)}&name=${enc(name)}${cleanQuery('&')}`),
+  search: (q: string, signal?: AbortSignal) =>
+    apiGet<SearchResults>(`/search?q=${enc(q)}${cleanQuery('&')}`, signal),
+  suggest: (q: string, signal?: AbortSignal) =>
+    apiGet<SuggestResponse>(`/suggest?q=${enc(q)}${cleanQuery('&')}`, signal),
   album: (id: string) => apiGet<AlbumDetail>(`/album/${enc(id)}`),
   playlist: (id: string) => apiGet<PlaylistDetail>(`/playlist/${enc(id)}`),
   artist: (id: string) => apiGet<ArtistDetail>(`/artist/${enc(id)}`),

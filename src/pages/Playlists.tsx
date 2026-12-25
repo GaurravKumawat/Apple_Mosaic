@@ -8,12 +8,14 @@ import { MoodTile } from '../components/MoodTile';
 import { UserPlaylistCard, NewPlaylistCard } from '../components/UserPlaylistCard';
 import { PageSkeleton, ErrorState } from '../components/Skeleton';
 import { useLibraryStore } from '../store/library';
+import { useSettingsStore } from '../store/settings';
 import { useUIStore } from '../store/ui';
 import { cn } from '../lib/format';
 
 /** Playlists tab (replaces Radio): mixes, charts and moods. */
 export function Playlists() {
-  const { data, loading, error, retry } = useAsync(() => api.playlists(), []);
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const { data, loading, error, retry } = useAsync(() => api.playlists(), [cleanMode]);
   const playlists = useLibraryStore((s) => s.playlists);
   const setCreateOpen = useUIStore((s) => s.setCreatePlaylistOpen);
   const [topic, setTopic] = useState<string>('All');

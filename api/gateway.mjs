@@ -16,6 +16,7 @@ import {
 import { getStream } from '../server/stream.mjs';
 import { findArtwork, getLyrics } from '../server/media.mjs';
 import { getProxiedImage } from '../server/imgproxy.mjs';
+import { parseCleanMode } from '../server/clean.mjs';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
@@ -61,34 +62,35 @@ async function route(req, res, url) {
   if (pathname.length > 1) pathname = pathname.replace(/\/+$/, '');
 
   const q = str(url.searchParams.get('q'));
+  const clean = parseCleanMode(url.searchParams.get('clean'));
   let m;
 
   if (pathname === '/health') {
     return sendJson(res, 200, { ok: true, uptime: process.uptime(), now: Date.now() }, CACHE.none);
   }
   if (pathname === '/home') {
-    return sendJson(res, 200, await getHome(), CACHE.feed);
+    return sendJson(res, 200, await getHome(clean), CACHE.feed);
   }
   if (pathname === '/new') {
-    return sendJson(res, 200, await getNew(), CACHE.feed);
+    return sendJson(res, 200, await getNew(clean), CACHE.feed);
   }
   if (pathname === '/playlists') {
-    return sendJson(res, 200, await getPlaylists(), CACHE.feed);
+    return sendJson(res, 200, await getPlaylists(clean), CACHE.feed);
   }
   if (pathname === '/mood') {
     const params = str(url.searchParams.get('params'));
     if (!params) return sendError(res, 400, 'params is required');
-    return sendJson(res, 200, await getMood(params, str(url.searchParams.get('name'))), CACHE.detail);
+    return sendJson(res, 200, await getMood(params, str(url.searchParams.get('name')), clean), CACHE.detail);
   }
   if (pathname === '/search') {
     const type = str(url.searchParams.get('type')) || 'all';
     if (!q.trim()) {
       return sendJson(res, 200, { query: '', top: null, songs: [], albums: [], artists: [], playlists: [] }, CACHE.search);
     }
-    return sendJson(res, 200, await search(q, type), CACHE.search);
+    return sendJson(res, 200, await search(q, type, clean), CACHE.search);
   }
   if (pathname === '/suggest') {
-    return sendJson(res, 200, await suggestRich(q), CACHE.suggest);
+    return sendJson(res, 200, await suggestRich(q, clean), CACHE.suggest);
   }
   if (pathname === '/lyrics') {
     return sendJson(res, 200, await getLyrics({

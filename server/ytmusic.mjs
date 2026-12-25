@@ -9,6 +9,9 @@
  *   List   { kind:'playlist', id, title, author?, thumbnail }
  */
 import { TTLCache, fetchWithTimeout } from './cache.mjs';
+import {
+  createCleanService, filterEditorialPlaylists, isEditorialPlaylist, parseCleanMode, parseHeaderMetrics,
+} from './clean.mjs';
 
 const YT_BASE = 'https://music.youtube.com/youtubei/v1';
 const CLIENT = {
@@ -19,6 +22,7 @@ const CLIENT = {
 };
 
 const cache = new TTLCache(400);
+const cleanService = createCleanService({ browse: (id) => innertube('browse', { browseId: id }) });
 const TTL = {
   home: 10 * 60_000,
   detail: 30 * 60_000,
@@ -327,12 +331,17 @@ function parseListItem(r, ctx = {}) {
   const rest = tokens.filter((t) => !isPlays(t));
   const author = rest[0] || '';
   const trackCount = tokens.find((t) => /^\d[\d,.]*[KMB]?\s+(tracks|songs)$/i.test(t));
+  const ownerNav = col1Runs
+    .map((run) => runNav(run))
+    .find((nav) => nav.browseId && (nav.pageType === 'MUSIC_PAGE_TYPE_USER_CHANNEL' || nav.pageType === 'MUSIC_PAGE_TYPE_ARTIST'));
   return {
     kind: 'playlist',
     id: browseId,
     title,
     author,
     trackCount,
+    ownerId: ownerNav?.browseId,
+    ownerPageType: ownerNav?.pageType,
     thumbnail,
     subtitle: col1,
   };
@@ -391,11 +400,16 @@ function parseTwoRow(r, ctx = {}) {
   }
   // playlist / mix
   const author = subRuns.length ? subRuns[0].text.trim() : sub.split(' • ')[0] || '';
+  const ownerNav = subRuns
+    .map((run) => runNav(run))
+    .find((nav) => nav.browseId && (nav.pageType === 'MUSIC_PAGE_TYPE_USER_CHANNEL' || nav.pageType === 'MUSIC_PAGE_TYPE_ARTIST'));
   return {
     kind: 'playlist',
     id: browseId,
     title,
     author: author && author !== title ? author : 'YouTube Music',
+    ownerId: ownerNav?.browseId,
+    ownerPageType: ownerNav?.pageType,
     thumbnail,
     subtitle: sub,
   };
@@ -438,7 +452,19 @@ function parseCardShelf(cs) {
     return { kind: 'album', id: browseId, title, artists, year: rest.find(isYear), thumbnail, explicit, subtitle: sub };
   }
   if (kind === 'artist') return { kind: 'artist', id: browseId, name: title, thumbnail, subtitle: rest.join(' • ') };
-  return { kind: 'playlist', id: browseId, title, author: rest[0] || 'YouTube Music', thumbnail, subtitle: sub };
+  const ownerNav = subRuns
+    .map((run) => runNav(run))
+    .find((nav) => nav.browseId && (nav.pageType === 'MUSIC_PAGE_TYPE_USER_CHANNEL' || nav.pageType === 'MUSIC_PAGE_TYPE_ARTIST'));
+  return {
+    kind: 'playlist',
+    id: browseId,
+    title,
+    author: rest[0] || 'YouTube Music',
+    ownerId: ownerNav?.browseId,
+    ownerPageType: ownerNav?.pageType,
+    thumbnail,
+    subtitle: sub,
+  };
 }
 
 function parseAnyItem(item, ctx = {}) {
@@ -674,9 +700,13 @@ function parseSearchResults(raw, type) {
   return { items };
 }
 
-export async function search(query, type = 'all') {
+export async function search(query, type = 'all', clean = 'off') {
   const q = String(query || '').trim();
   if (!q) return { query: q, top: null, songs: [], albums: [], artists: [], playlists: [] };
+  const mode = parseCleanMode(clean);
+  const resultKey = `search:result:${type}:${q.toLowerCase()}:${mode}`;
+  const cachedResult = cache.get(resultKey);
+  if (cachedResult) return cachedResult;
   const types = ['songs', 'albums', 'artists', 'playlists'];
   const [allRaw, ...raws] = await Promise.all([
     searchRaw(q, 'all').catch(() => null),
@@ -693,19 +723,36 @@ export async function search(query, type = 'all') {
   const songs = dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id).slice(0, 20);
   const albums = dedupeBy([...pick(byType.albums, 'album'), ...parsedAll.albums], (t) => t.id).slice(0, 16);
   const artists = dedupeBy([...pick(byType.artists, 'artist'), ...parsedAll.artists], (t) => t.id).slice(0, 12);
-  const playlists = dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id).slice(0, 16);
+  const rawPlaylists = dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id);
+  // In Clean Mode keep YouTube Music's own playlists first so user playlists
+  // in the raw results can't push them out before filtering/slicing.
+  const playlists = (
+    mode === 'off'
+      ? rawPlaylists
+      : [...rawPlaylists.filter(isEditorialPlaylist), ...rawPlaylists.filter((p) => !isEditorialPlaylist(p))]
+  ).slice(0, 16);
   const top = parsedAll.top || songs[0] || albums[0] || artists[0] || playlists[0] || null;
-  return { query: q, top, songs, albums, artists, playlists };
+  let result = { query: q, top, songs, albums, artists, playlists };
+  if (mode !== 'off') {
+    try {
+      result = await cleanService.filterSearchResults(result, mode);
+    } catch (err) {
+      console.warn(`[clean] search filter failed: ${err?.message || err}`);
+    }
+  }
+  cache.set(resultKey, result, TTL.search);
+  return result;
 }
 
 /**
  * Rich Apple Music-style search suggestions: plain text suggestions plus
  * entity rows (songs, albums, artists, playlists) with artwork for the dropdown.
  */
-export async function suggestRich(input) {
+export async function suggestRich(input, clean = 'off') {
   const q = String(input || '').trim();
   if (!q) return { suggestions: [], items: [] };
-  const key = `suggest:rich:${q.toLowerCase()}`;
+  const mode = parseCleanMode(clean);
+  const key = `suggest:rich:${q.toLowerCase()}:${mode}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const [texts, raw] = await Promise.all([
@@ -713,10 +760,24 @@ export async function suggestRich(input) {
     searchRaw(q, 'all').catch(() => null),
   ]);
   const parsed = raw ? parseSearchResults(raw, 'all') : { top: null, songs: [], albums: [], artists: [], playlists: [] };
-  const songs = (parsed.songs || []).filter((s) => s && s.kind === 'song' && s.id);
-  const albums = (parsed.albums || []).filter((a) => a && a.kind === 'album' && a.id);
-  const artists = (parsed.artists || []).filter((a) => a && a.kind === 'artist' && a.id);
-  const playlists = (parsed.playlists || []).filter((p) => p && p.kind === 'playlist' && p.id && !isRadioPlaylist(p));
+  let songs = (parsed.songs || []).filter((s) => s && s.kind === 'song' && s.id);
+  let albums = (parsed.albums || []).filter((a) => a && a.kind === 'album' && a.id);
+  let artists = (parsed.artists || []).filter((a) => a && a.kind === 'artist' && a.id);
+  let playlists = (parsed.playlists || []).filter((p) => p && p.kind === 'playlist' && p.id && !isRadioPlaylist(p));
+  if (mode !== 'off') {
+    try {
+      const filtered = await cleanService.filterSearchResults(
+        { query: q, top: null, songs, albums, artists, playlists },
+        mode,
+      );
+      songs = filtered.songs;
+      albums = filtered.albums;
+      artists = filtered.artists;
+      playlists = filtered.playlists;
+    } catch (err) {
+      console.warn(`[clean] suggest filter failed: ${err?.message || err}`);
+    }
+  }
   // Mirror Apple Music: song rows first, then a few albums / artists / playlists.
   const items = dedupeBy(
     [...songs.slice(0, 5), ...albums.slice(0, 2), ...artists.slice(0, 2), ...playlists.slice(0, 1)],
@@ -971,15 +1032,27 @@ function heroForTopic(topic, index) {
   };
 }
 
-export async function getHome() {
-  const key = 'feed:home';
+function cleanTopicForMode(t) {
+  const playlists = t.playlists.filter(isEditorialPlaylist);
+  return {
+    ...t,
+    playlists,
+    top: playlists[0] || t.albums[0] || t.artists[0] || t.songs[0] || null,
+  };
+}
+
+export async function getHome(clean = 'off') {
+  const mode = parseCleanMode(clean);
+  const key = mode === 'off' ? 'feed:home' : `feed:home:${mode}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const f = await loadFeeds();
+  const topics = mode === 'off' ? f.topics : f.topics.map(cleanTopicForMode);
+  const mixes = mode === 'off' ? f.mixes : f.mixes.filter(isEditorialPlaylist);
   const heroTopics = ['pop', 'rnb', 'hiphop', 'kpop', 'party', 'electronic', 'jazz', 'country', 'acoustic', 'rock', 'latin', 'chill'];
   const hero = heroTopics
     .map((k, i) => {
-      const t = f.topics.find((x) => x.key === k);
+      const t = topics.find((x) => x.key === k);
       return t ? heroForTopic(t, i) : null;
     })
     .filter(Boolean)
@@ -991,27 +1064,41 @@ export async function getHome() {
   };
   push({ title: 'Trending songs', subtitle: 'What everyone is playing right now', layout: 'songs', items: f.allSongs.slice(0, 20) });
   push({ title: 'New releases', subtitle: 'Fresh albums and singles', layout: 'cards', items: f.newAlbums.slice(0, 24) });
-  push({ title: 'Made for you', subtitle: 'Mixes and stations picked for you', layout: 'cards', items: f.mixes.slice(0, 18) });
+  push({ title: 'Made for you', subtitle: 'Mixes and stations picked for you', layout: 'cards', items: mixes.slice(0, 18) });
   push({ title: 'Top artists', subtitle: 'The voices dominating the charts', layout: 'circle', items: f.topArtists.slice(0, 20) });
   push({ title: 'Moods & genres', layout: 'moods', items: f.moods });
-  for (const t of f.topics) {
+  for (const t of topics) {
     const items = dedupeBy([...t.playlists.slice(0, 6), ...t.albums.slice(0, 6)], (x) => x.id).slice(0, 10);
     if (items.length >= 3) push({ title: t.title, subtitle: t.subtitle, layout: 'cards', items });
   }
   push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 20) });
 
-  const data = { hero, sections, moods: f.moods };
+  let visibleSections = sections;
+  if (mode !== 'off') {
+    const filtered = await Promise.all(
+      sections.map(async (s) => {
+        if (s.layout === 'moods') return s;
+        const items = await cleanService.filterItems(s.items, mode);
+        return items.length ? { ...s, items } : null;
+      }),
+    );
+    visibleSections = filtered.filter(Boolean);
+  }
+
+  const data = { hero, sections: visibleSections, moods: f.moods };
   cache.set(key, data, TTL.home);
   return data;
 }
 
-export async function getNew() {
-  const key = 'feed:new';
+export async function getNew(clean = 'off') {
+  const mode = parseCleanMode(clean);
+  const key = mode === 'off' ? 'feed:new' : `feed:new:${mode}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const f = await loadFeeds();
-  const newMusic = f.topics.find((t) => t.key === 'newmusic');
-  const heroCards = dedupeBy(
+  const newMusicRaw = f.topics.find((t) => t.key === 'newmusic');
+  const newMusic = newMusicRaw && mode !== 'off' ? cleanTopicForMode(newMusicRaw) : newMusicRaw;
+  let heroCards = dedupeBy(
     [
       ...(newMusic?.playlists.filter((p) => !/spotify|playlist|mix\b/i.test(p.title) && !/user|channel/i.test(p.author || '')).slice(0, 1) || []),
       ...f.newAlbums.filter((a) => !/various artists/i.test((a.artists || [])[0]?.name || '')).slice(0, 7),
@@ -1019,6 +1106,15 @@ export async function getNew() {
     ],
     (c) => c.id,
   ).slice(0, 8);
+  let bestNewSongs = f.allSongs.slice(0, 16);
+  let newThisWeek = f.newAlbums.slice(0, 24);
+  if (mode !== 'off') {
+    [heroCards, bestNewSongs, newThisWeek] = await Promise.all([
+      cleanService.filterItems(heroCards, mode),
+      cleanService.filterItems(bestNewSongs, mode),
+      cleanService.filterItems(newThisWeek, mode),
+    ]);
+  }
   const hero = heroCards.map((c, i) => {
     const base = heroFromCard(c, i);
     if (c.kind === 'playlist' && newMusic && c.id === newMusic.playlists[0]?.id) {
@@ -1026,38 +1122,50 @@ export async function getNew() {
     }
     return base;
   });
-  const bestNewSongs = f.allSongs.slice(0, 16);
-  const newThisWeek = f.newAlbums.slice(0, 24);
-  const freshMixes = f.mixes.slice(0, 18);
-  const sections = [];
+  const freshMixes = (mode === 'off' ? f.mixes : f.mixes.filter(isEditorialPlaylist)).slice(0, 18);
+  let sections = [];
   if (f.videos.length) sections.push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 16) });
   if (f.topArtists.length) sections.push({ title: 'Artists to watch', layout: 'circle', items: f.topArtists.slice(0, 16) });
+  if (mode !== 'off') {
+    const filteredSections = await Promise.all(
+      sections.map(async (s) => {
+        const items = await cleanService.filterItems(s.items, mode);
+        return items.length ? { ...s, items } : null;
+      }),
+    );
+    sections = filteredSections.filter(Boolean);
+  }
   const data = { hero, bestNewSongs, newThisWeek, freshMixes, sections, moods: f.moods };
   cache.set(key, data, TTL.home);
   return data;
 }
 
-export async function getPlaylists() {
-  const key = 'feed:playlists';
+export async function getPlaylists(clean = 'off') {
+  const mode = parseCleanMode(clean);
+  const key = mode === 'off' ? 'feed:playlists' : `feed:playlists:${mode}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const f = await loadFeeds();
-  const mixes = f.mixes;
+  const mixes = mode === 'off' ? f.mixes : f.mixes.filter(isEditorialPlaylist);
   const charts = dedupeBy(f.chartBlocks.filter((b) => b.layout === 'cards').flatMap((b) => b.items), (c) => c.id).filter((c) => c && c.id && !isRadioPlaylist(c));
-  const data = { mixes, moods: f.moods, charts, fresh: f.newAlbums.slice(0, 12), topics: f.topics.map((t) => ({ key: t.key, title: t.title, subtitle: t.subtitle })) };
+  const fresh = mode === 'off' ? f.newAlbums.slice(0, 12) : await cleanService.filterItems(f.newAlbums.slice(0, 12), mode);
+  const data = { mixes, moods: f.moods, charts, fresh, topics: f.topics.map((t) => ({ key: t.key, title: t.title, subtitle: t.subtitle })) };
   cache.set(key, data, TTL.home);
   return data;
 }
 
-export async function getMood(params, name) {
-  const key = `mood:${params}`;
+export async function getMood(params, name, clean = 'off') {
+  const mode = parseCleanMode(clean);
+  const key = mode === 'off' ? `mood:${params}` : `mood:${params}:${mode}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const raw = await innertube('browse', { browseId: 'FEmusic_moods_and_genres_category', params });
   const blocks = sectionsToBlocks(topSections(raw));
   const rawPlaylists = dedupeBy(blocks.flatMap((b) => b.items), (i) => i.id).filter((i) => i.kind === 'playlist' || i.kind === 'album');
-  const playlists = latinFirst(rawPlaylists.map((p) => ({ ...p, author: p.author === 'Playlist' || !p.author ? 'YouTube Music' : p.author }))).slice(0, 30);
-  const data = { name: name || 'Mood', playlists, total: rawPlaylists.length };
+  const mapped = rawPlaylists.map((p) => ({ ...p, author: p.author === 'Playlist' || !p.author ? 'YouTube Music' : p.author }));
+  const visible = mode === 'off' ? mapped : filterEditorialPlaylists(mapped);
+  const playlists = latinFirst(visible).slice(0, 30);
+  const data = { name: name || 'Mood', playlists, total: visible.length };
   cache.set(key, data, TTL.mood);
   return data;
 }
@@ -1269,7 +1377,10 @@ export async function getArtist(channelId) {
   const cached = cache.get(key);
   if (cached) return cached;
   const raw = await innertube('browse', { browseId: channelId });
-  const header = raw?.header?.musicImmersiveHeaderRenderer || raw?.header?.musicVisualHeaderRenderer || raw?.header?.musicDetailHeaderRenderer || null;
+  const headerWrap = raw?.header || {};
+  const headerKey = Object.keys(headerWrap)[0] || '';
+  const header = headerWrap.musicImmersiveHeaderRenderer || headerWrap.musicVisualHeaderRenderer || headerWrap.musicDetailHeaderRenderer || (headerKey ? headerWrap[headerKey] : null);
+  const headerMetrics = parseHeaderMetrics(headerKey, header);
   const { tabSections } = detailParts(raw);
   const name = textOf(header?.title).trim() || 'Artist';
   const thumbs = header?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || deepFind(header, 'thumbnails') || [];
@@ -1289,7 +1400,17 @@ export async function getArtist(channelId) {
       sections.push({ title: b.title || 'Releases', layout: b.layout, items: b.items });
     }
   }
-  const data = { kind: 'artist', id: channelId, name, thumbnail, description, topSongs, sections };
+  const data = {
+    kind: 'artist',
+    id: channelId,
+    name,
+    thumbnail,
+    description,
+    ...(headerMetrics.monthlyText ? { monthlyAudience: headerMetrics.monthlyText } : {}),
+    ...(headerMetrics.subscriberText ? { subscriberCount: headerMetrics.subscriberText } : {}),
+    topSongs,
+    sections,
+  };
   cache.set(key, data, TTL.detail);
   return data;
 }

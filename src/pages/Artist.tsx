@@ -113,6 +113,11 @@ export function Artist() {
             <h1 className="mt-1.5 text-balance text-[32px] font-bold leading-[1.05] tracking-[-0.02em] text-white sm:text-[40px]">
               {data.name}
             </h1>
+            {(data.monthlyAudience || data.subscriberCount) && (
+              <p className="mt-2 text-[13px] font-medium text-white/65">
+                {[data.monthlyAudience, data.subscriberCount].filter(Boolean).join(' • ')}
+              </p>
+            )}
             {data.description && (
               <ExpandableDescription text={data.description} className="mx-auto mt-2 max-w-[620px] sm:mx-0" threshold={150} />
             )}

@@ -3,10 +3,10 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   Check, CheckCircle2, Download, HardDrive, Image as ImageIcon, Info, Loader2, Music2, Palette,
-  RefreshCw, ShieldCheck, Trash2, WifiOff, X, type LucideIcon,
+  RefreshCw, ShieldCheck, Sparkles, Trash2, WifiOff, X, type LucideIcon,
 } from 'lucide-react';
 import {
-  ACCENTS, THEMES, useSettingsStore, type AccentId, type ThemeId,
+  ACCENTS, THEMES, useSettingsStore, type AccentId, type CleanMode, type ThemeId,
 } from '../store/settings';
 import { useOfflineStore } from '../store/offline';
 import { useDownloadsStore } from '../store/downloads';
@@ -16,10 +16,11 @@ import {
 } from '../lib/imageCache';
 import { cn, formatBytes, pluralize } from '../lib/format';
 
-type TabId = 'appearance' | 'offline' | 'about';
+type TabId = 'appearance' | 'content' | 'offline' | 'about';
 
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'content', label: 'Content', icon: Sparkles },
   { id: 'offline', label: 'Offline & Storage', icon: HardDrive },
   { id: 'about', label: 'About', icon: Info },
 ];
@@ -172,6 +173,108 @@ function AppearanceTab() {
           >
             Reset to defaults
           </button>
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+const CLEAN_OPTIONS: {
+  id: CleanMode;
+  name: string;
+  description: string;
+  detail: string;
+  recommended?: boolean;
+}[] = [
+  {
+    id: 'off',
+    name: 'Off',
+    description: 'Show everything YouTube Music returns.',
+    detail: 'No filtering. All artists, songs, albums and playlists appear as usual.',
+  },
+  {
+    id: 'light',
+    name: 'Light',
+    description: 'Hide @handle channels and profiles with no audience data.',
+    detail: 'Keeps genuine smaller artists and YouTube Music’s own playlists; hides random user playlists.',
+  },
+  {
+    id: 'medium',
+    name: 'Medium',
+    recommended: true,
+    description: 'Only artists with 50K+ monthly audience or subscribers.',
+    detail: 'Removes random covers, duplicate channels and user playlists. YouTube Music playlists stay.',
+  },
+  {
+    id: 'heavy',
+    name: 'Heavy',
+    description: 'Only artists with 100K+ monthly audience or subscribers.',
+    detail: 'Strictest filter — keeps established, well-known artists and official playlists.',
+  },
+];
+
+function ContentTab() {
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const setCleanMode = useSettingsStore((s) => s.setCleanMode);
+  const active = CLEAN_OPTIONS.find((o) => o.id === cleanMode) || CLEAN_OPTIONS[0];
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      <div>
+        <h2 className="text-[18px] font-bold tracking-[-0.015em] text-white sm:text-[20px]">Content</h2>
+        <p className="mt-0.5 text-[12.5px] text-secondary sm:text-[13px]">Clean up YouTube Music results and keep only real artists and official playlists.</p>
+      </div>
+
+      <SectionCard title="Clean Mode">
+        <p className="mt-1 text-[12.5px] leading-relaxed text-secondary sm:text-[13px]">
+          Clean Mode hides YouTube user channels, fake covers, duplicate uploads and random user playlists. Search, suggestions and playlists across Home, New and Playlists are filtered; YouTube Music’s own playlists stay. Your library and downloads are untouched.
+        </p>
+        <div role="radiogroup" aria-label="Clean Mode" className="mt-3 grid gap-2.5 sm:mt-3.5 sm:grid-cols-2">
+          {CLEAN_OPTIONS.map((opt) => {
+            const selected = cleanMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setCleanMode(opt.id)}
+                className={cn(
+                  'relative flex items-start gap-3 rounded-[12px] border p-3 text-left transition-all duration-150',
+                  selected
+                    ? 'border-accent bg-white/[0.08] shadow-[0_0_0_1px_rgb(var(--accent-rgb)/0.55)]'
+                    : 'border-white/[0.09] bg-white/[0.03] hover:border-white/[0.2] hover:bg-white/[0.06]',
+                )}
+              >
+                <span
+                  className={cn(
+                    'mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border transition-colors',
+                    selected ? 'border-accent bg-accent text-white' : 'border-white/25',
+                  )}
+                >
+                  {selected && <Check className="h-2.5 w-2.5" strokeWidth={3.4} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[13.5px] font-semibold text-white sm:text-[14px]">{opt.name}</span>
+                    {opt.recommended && (
+                      <span className="rounded-full bg-white/[0.12] px-1.5 py-[1px] text-[10px] font-semibold uppercase tracking-[0.05em] text-white/85">
+                        Recommended
+                      </span>
+                    )}
+                  </span>
+                  <span className="mt-0.5 block text-[12px] leading-relaxed text-white/75">{opt.description}</span>
+                  <span className="mt-1 block text-[11.5px] leading-relaxed text-white/45">{opt.detail}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-3 flex items-start gap-2 rounded-[10px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-[12px] leading-relaxed text-white/55">
+          <ShieldCheck className="mt-[1px] h-[14px] w-[14px] shrink-0 text-emerald-300/90" />
+          <span>
+            Currently active: <span className="font-medium text-white/85">{active.name}</span> — {active.description}
+          </span>
         </div>
       </SectionCard>
     </div>
@@ -534,6 +637,7 @@ export function SettingsModal() {
 
           <div className="scroll-area min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(var(--safe-bottom)+16px)] pt-3.5 sm:p-6">
             {tab === 'appearance' && <AppearanceTab />}
+            {tab === 'content' && <ContentTab />}
             {tab === 'offline' && <OfflineTab />}
             {tab === 'about' && <AboutTab />}
           </div>

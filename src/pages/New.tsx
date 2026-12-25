@@ -1,6 +1,7 @@
 import { ChevronRight } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAsync } from '../hooks/useAsync';
+import { useSettingsStore } from '../store/settings';
 import { EditorialRow } from '../components/EditorialRow';
 import { SectionBlock } from '../components/SectionRenderer';
 import { SongGrid } from '../components/SongGrid';
@@ -10,7 +11,8 @@ import { MoodTile } from '../components/MoodTile';
 import { PageSkeleton, ErrorState } from '../components/Skeleton';
 
 export function New() {
-  const { data, loading, error, retry } = useAsync(() => api.newReleases(), []);
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const { data, loading, error, retry } = useAsync(() => api.newReleases(), [cleanMode]);
 
   if (loading) return <PageSkeleton />;
   if (error || !data) return <ErrorState message={error || 'Unable to load New'} onRetry={retry} />;

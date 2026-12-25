@@ -4,6 +4,7 @@ import { Search, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useLibraryStore } from '../store/library';
 import { usePlayerStore } from '../store/player';
+import { useSettingsStore } from '../store/settings';
 import { imgUrl } from '../lib/img';
 import { artistNames, cn } from '../lib/format';
 import { openCard } from '../lib/play';
@@ -33,7 +34,7 @@ export function highlightFromItem(item: SearchEntity, query: string): RecentSear
     return { query, kind: 'album', id: item.id, title: item.title, subtitle: artistNames(item.artists), thumbnail: item.thumbnail };
   }
   if (item.kind === 'artist') {
-    return { query, kind: 'artist', id: item.id, title: item.name, subtitle: 'Artist', thumbnail: item.thumbnail };
+    return { query, kind: 'artist', id: item.id, title: item.name, subtitle: item.subtitle || 'Artist', thumbnail: item.thumbnail };
   }
   return { query, kind: 'playlist', id: item.id, title: item.title, subtitle: item.author || 'Playlist', thumbnail: item.thumbnail };
 }
@@ -41,7 +42,7 @@ export function highlightFromItem(item: SearchEntity, query: string): RecentSear
 function suggestionSubtitle(item: SearchEntity): string {
   if (item.kind === 'song') return `Song · ${artistNames(item.artists)}`;
   if (item.kind === 'album') return `Album · ${artistNames(item.artists)}`;
-  if (item.kind === 'artist') return 'Artist';
+  if (item.kind === 'artist') return item.subtitle ? `Artist · ${item.subtitle}` : 'Artist';
   return `Playlist · ${item.author || 'Playlist'}`;
 }
 
@@ -80,6 +81,7 @@ export function SearchBox({
   popoverClassName,
 }: SearchBoxProps) {
   const navigate = useNavigate();
+  const cleanMode = useSettingsStore((s) => s.cleanMode);
   const [value, setValue] = useState(initialValue);
   const [focused, setFocused] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -128,7 +130,7 @@ export function SearchBox({
       window.clearTimeout(t);
       ctrl.abort();
     };
-  }, [value]);
+  }, [value, cleanMode]);
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {

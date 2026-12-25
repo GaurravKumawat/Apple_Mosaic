@@ -3,6 +3,7 @@ import { create } from 'zustand';
 export type ThemeId = 'midnight' | 'oled' | 'ocean' | 'rose' | 'forest';
 export type AccentId = 'red' | 'pink' | 'orange' | 'green' | 'blue' | 'purple';
 export type AudioQuality = 'standard' | 'high' | 'lossless';
+export type CleanMode = 'off' | 'light' | 'medium' | 'heavy';
 
 export interface ThemeOption {
   id: ThemeId;
@@ -50,6 +51,8 @@ interface Persisted {
   reduceMotion: boolean;
   /** Preferred audio quality for downloads (streaming uses the best available source). */
   quality: AudioQuality;
+  /** Filter out fake channels, covers and random playlists from YouTube Music results. */
+  cleanMode: CleanMode;
 }
 
 const LS_KEY = 'am-settings-v1';
@@ -61,6 +64,7 @@ const DEFAULTS: Persisted = {
   cacheArtwork: true,
   reduceMotion: false,
   quality: 'high',
+  cleanMode: 'off',
 };
 
 function load(): Persisted {
@@ -75,6 +79,7 @@ function load(): Persisted {
       cacheArtwork: typeof data.cacheArtwork === 'boolean' ? data.cacheArtwork : DEFAULTS.cacheArtwork,
       reduceMotion: typeof data.reduceMotion === 'boolean' ? data.reduceMotion : DEFAULTS.reduceMotion,
       quality: data.quality === 'standard' || data.quality === 'high' || data.quality === 'lossless' ? data.quality : DEFAULTS.quality,
+      cleanMode: data.cleanMode === 'light' || data.cleanMode === 'medium' || data.cleanMode === 'heavy' ? data.cleanMode : DEFAULTS.cleanMode,
     };
   } catch {
     return { ...DEFAULTS };
@@ -103,6 +108,7 @@ interface SettingsState extends Persisted {
   setCacheArtwork: (on: boolean) => void;
   setReduceMotion: (on: boolean) => void;
   setQuality: (quality: AudioQuality) => void;
+  setCleanMode: (mode: CleanMode) => void;
   resetSettings: () => void;
 }
 
@@ -114,6 +120,7 @@ function pick(s: Persisted): Persisted {
     cacheArtwork: s.cacheArtwork,
     reduceMotion: s.reduceMotion,
     quality: s.quality,
+    cleanMode: s.cleanMode,
   };
 }
 
@@ -140,6 +147,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     setCacheArtwork: (cacheArtwork) => update({ cacheArtwork }),
     setReduceMotion: (reduceMotion) => update({ reduceMotion }),
     setQuality: (quality) => update({ quality }),
+    setCleanMode: (cleanMode) => update({ cleanMode }),
     resetSettings: () => update({ ...DEFAULTS }),
   };
 });

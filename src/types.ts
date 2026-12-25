@@ -167,6 +167,8 @@ export interface ArtistDetail {
   name: string;
   thumbnail: string;
   description: string;
+  monthlyAudience?: string;
+  subscriberCount?: string;
   topSongs: Track[];
   sections: Section[];
 }

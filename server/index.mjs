@@ -11,6 +11,7 @@ import { findArtwork, getLyrics } from './media.mjs';
 import { getAudioFile, buildDownloadFilename } from './download.mjs';
 import { getProxiedImage } from './imgproxy.mjs';
 import { streamBulkZip } from './bulk.mjs';
+import { parseCleanMode } from './clean.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -58,25 +59,25 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, uptime: process.uptime(), now: Date.now() });
 });
 
-app.get('/api/home', wrap(async (req, res) => res.json(await getHome())));
-app.get('/api/new', wrap(async (req, res) => res.json(await getNew())));
-app.get('/api/playlists', wrap(async (req, res) => res.json(await getPlaylists())));
+app.get('/api/home', wrap(async (req, res) => res.json(await getHome(parseCleanMode(str(req.query.clean))))));
+app.get('/api/new', wrap(async (req, res) => res.json(await getNew(parseCleanMode(str(req.query.clean))))));
+app.get('/api/playlists', wrap(async (req, res) => res.json(await getPlaylists(parseCleanMode(str(req.query.clean))))));
 
 app.get('/api/mood', wrap(async (req, res) => {
   const params = str(req.query.params);
   if (!params) return res.status(400).json({ error: 'params is required' });
-  res.json(await getMood(params, str(req.query.name)));
+  res.json(await getMood(params, str(req.query.name), parseCleanMode(str(req.query.clean))));
 }));
 
 app.get('/api/search', wrap(async (req, res) => {
   const q = str(req.query.q);
   const type = str(req.query.type) || 'all';
   if (!q.trim()) return res.json({ query: '', top: null, songs: [], albums: [], artists: [], playlists: [] });
-  res.json(await search(q, type));
+  res.json(await search(q, type, parseCleanMode(str(req.query.clean))));
 }));
 
 app.get('/api/suggest', wrap(async (req, res) => {
-  res.json(await suggestRich(str(req.query.q)));
+  res.json(await suggestRich(str(req.query.q), parseCleanMode(str(req.query.clean))));
 }));
 
 app.get('/api/album/:id', wrap(async (req, res) => {
