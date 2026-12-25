@@ -245,23 +245,49 @@ async function resolveViaCobalt(videoId) {
   return null;
 }
 
+/** True when this backend's own egress has recently fetched Invidious audio. */
+function backendCanRelay() {
+  const h = healthOf(PRIMARY_INVIDIOUS);
+  return h.lastOk > 0 && h.lastOk >= h.lastFail && Date.now() - h.lastOk < 15 * 60_000;
+}
+
+/**
+ * Browser-direct relay candidates: the client fetches these itself (from its
+ * own residential/mobile IP), so playback still works when the backend runs on
+ * a datacenter host whose IP is blocked by YouTube and the public proxies.
+ * The Invidious companion answers with Range support and CORS `*`.
+ */
+function directAudioCandidates(videoId) {
+  const bases = [...COMPANION_BASES, PRIMARY_INVIDIOUS];
+  return bases.map((base) => ({
+    url: base === PRIMARY_INVIDIOUS
+      ? `${PRIMARY_INVIDIOUS}/latest_version?id=${encodeURIComponent(videoId)}&itag=140&local=true`
+      : `${base}/latest_version?id=${encodeURIComponent(videoId)}&itag=140&local=true`,
+    type: 'invidious-direct',
+    itag: '140',
+    mime: 'audio/mp4',
+    instance: base,
+  }));
+}
+
 /** Resolve playable candidates for a videoId. */
 export async function getStream(videoId) {
   const key = `stream:${videoId}`;
   const cached = cache.get(key);
   if (cached) return cached;
 
-  // Same-origin relay: streams through the Invidious companion proxies with
-  // Range support, rotates through other instances and falls back to a Cobalt tunnel.
-  // Keeping a single candidate makes playback start deterministic and fast.
-  const candidates = [
-    {
-      url: `/api/audio/${encodeURIComponent(videoId)}`,
-      type: 'relay',
-      itag: '140',
-      mime: 'audio/mp4',
-    },
-  ];
+  const relay = {
+    url: `/api/audio/${encodeURIComponent(videoId)}`,
+    type: 'relay',
+    itag: '140',
+    mime: 'audio/mp4',
+  };
+  const direct = directAudioCandidates(videoId);
+
+  // Prefer same-origin relay only while the backend has proven it can reach
+  // the proxies; otherwise the browser fetches the companion hosts directly
+  // and `/api/audio` stays as the last-resort fallback.
+  const candidates = backendCanRelay() ? [relay, ...direct] : [...direct, relay];
 
   const result = { videoId, candidates, resolvedAt: Date.now() };
   cache.set(key, result, STREAM_TTL);

@@ -257,14 +257,6 @@ app.get('/api/img', wrap(async (req, res) => {
 
 app.get('/api/instances', (req, res) => res.json({ instances: instanceStatus() }));
 
-// TEMPORARY: audio-source reachability probe for deployed backend debugging.
-app.get('/api/diag/:id', wrap(async (req, res) => {
-  const id = str(req.params.id);
-  if (!/^[\w-]{6,20}$/.test(id)) return res.status(400).json({ error: 'Invalid video id' });
-  const { runDiagnostics } = await import('./diag.mjs');
-  res.json(await runDiagnostics(id));
-}));
-
 // Bulk library download: streams a ZIP of tagged .m4a files (metadata, iTunes
 // artwork and LRCLIB plain lyrics embedded). Accepts JSON or form submissions.
 const bulkBody = [express.urlencoded({ extended: false, limit: '4mb' }), express.json({ limit: '4mb' })];

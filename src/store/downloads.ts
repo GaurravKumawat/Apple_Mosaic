@@ -3,6 +3,7 @@ import type { Track } from '../types';
 import { toast } from './ui';
 import { imgUrl } from '../lib/img';
 import { apiUrl } from '../lib/apiBase';
+import { resolveStream } from '../lib/api';
 import { useOfflineStore } from './offline';
 import { useSettingsStore } from './settings';
 
@@ -123,6 +124,78 @@ function downloadUrl(track: Track): string {
   return apiUrl(`/api/download/${encodeURIComponent(track.id)}?${params.toString()}`);
 }
 
+function downloadFilename(track: Track): string {
+  const clean = (s: string) =>
+    // eslint-disable-next-line no-control-regex
+    String(s || '').replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim();
+  const artist = (track.artists || []).map((a) => a.name).filter(Boolean).join(', ');
+  const base = [clean(artist), clean(track.title || '')].filter(Boolean).join(' - ') || track.id;
+  return `${base.slice(0, 110).trim()}.m4a`;
+}
+
+async function readAudioBlob(res: Response): Promise<Blob> {
+  if (!res.ok) {
+    let message = `Download failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(message);
+  }
+  const type = res.headers.get('content-type') || '';
+  if (type && !/^audio\//i.test(type) && !/octet-stream/i.test(type)) {
+    throw new Error('Download endpoint did not return audio');
+  }
+  const raw = await res.blob();
+  if (raw.size < 20_000) throw new Error('Downloaded file was empty');
+  return raw.type && !/^audio\//i.test(raw.type) ? raw.slice(0, raw.size, 'audio/mp4') : raw;
+}
+
+/**
+ * Fetch full audio straight from the stream candidates in the browser. On a
+ * datacenter-hosted backend the server itself can be blocked by YouTube while
+ * the listener's own network can reach the Invidious companion hosts, so the
+ * browser tries these first and only falls back to `/api/download`.
+ */
+async function fetchTrackFromStream(track: Track): Promise<{ blob: Blob; source?: string }> {
+  const info = await resolveStream(track.id);
+  const urls = (info.candidates || []).map((c) => c.url).filter((url): url is string => !!url);
+  let lastError: Error | null = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'audio/mp4,audio/*;q=0.9,*/*;q=0.8' } });
+      const blob = await readAudioBlob(res);
+      return { blob, source: 'stream-fallback' };
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+  throw lastError || new Error('No playable audio source');
+}
+
+async function fetchTrackBlob(track: Track): Promise<{ blob: Blob; source?: string }> {
+  let directError: Error | null = null;
+  try {
+    return await fetchTrackFromStream(track);
+  } catch (err) {
+    directError = err instanceof Error ? err : new Error(String(err));
+  }
+  try {
+    const res = await fetch(downloadUrl(track));
+    const blob = await readAudioBlob(res);
+    return { blob, source: res.headers.get('X-Download-Source') || undefined };
+  } catch (err) {
+    const backendError = err instanceof Error ? err : new Error(String(err));
+    // Prefer the backend's clearer message ("Unable to download this track...")
+    // when it actually answered with an error.
+    throw /^Download failed|^Download endpoint|^Downloaded file/.test(backendError.message) || backendError.message === 'Failed to fetch'
+      ? directError || backendError
+      : backendError;
+  }
+}
+
 async function fetchThumbBlob(track: Track): Promise<Blob | null> {
   if (!track.thumbnail) return null;
   const src = imgUrl(track.thumbnail);
@@ -191,20 +264,7 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
       if (useOfflineStore.getState().online === false || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         throw new Error('You’re offline — connect to the internet to save music');
       }
-      const res = await fetch(downloadUrl(track));
-      if (!res.ok) {
-        let message = `Download failed (${res.status})`;
-        try {
-          const data = await res.json();
-          if (data?.error) message = data.error;
-        } catch {
-          /* ignore */
-        }
-        throw new Error(message);
-      }
-      const blob = await res.blob();
-      if (blob.size < 20_000) throw new Error('Downloaded file was empty');
-      const source = res.headers.get('X-Download-Source') || undefined;
+      const { blob, source } = await fetchTrackBlob(track);
       const thumb = await fetchThumbBlob(track);
       const savedAt = Date.now();
       const cleanTrack: Track = { ...track, thumbnail: track.thumbnail || '' };
@@ -244,14 +304,24 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
 
   downloadFile: (track) => {
     if (!track?.id) return;
-    const a = document.createElement('a');
-    a.href = downloadUrl(track);
-    a.download = `${track.title || 'track'}.m4a`;
-    a.rel = 'noopener';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    void (async () => {
+      try {
+        const { blob } = await fetchTrackBlob(track);
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = downloadFilename(track);
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      } catch (err: any) {
+        const message = String(err?.message || '');
+        toast(message ? `Couldn’t download “${track.title}” — ${message}` : `Couldn’t download “${track.title}”`, 'alert');
+      }
+    })();
   },
 
   removeDownload: async (id) => {
