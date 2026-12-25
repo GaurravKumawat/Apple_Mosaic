@@ -648,10 +648,12 @@ a:focus:not(:focus-visible) {
   padding-top: var(--safe-top);
 }
 
-/* Fixed mobile top bar + matching scroll-area offset. In an iOS home-screen PWA
-   (`black-translucent` status bar + `viewport-fit=cover`) the WebView starts at
-   the very top of the screen, so both must include the top safe-area inset or
-   the header sits under the clock/notch and the page top is clipped. */
+/* Fixed mobile top bar + matching scroll-area offset. Wherever the WebView
+   extends under the status bar (`viewport-fit=cover`, e.g. standalone on
+   notched iPhones) both must include the top safe-area inset or the header
+   sits under the clock and the page top is clipped. Standalone launches now
+   use an opaque `black` status bar, so env(safe-area-inset-top) is 0 there
+   and the header is a plain 52px below the system status bar. */
 .mobile-topbar {
   height: calc(var(--topbar-h) + var(--safe-top));
   padding-top: var(--safe-top);
@@ -663,6 +665,23 @@ a:focus:not(:focus-visible) {
   .mobile-main-top {
     padding-top: 0;
   }
+}
+
+/* iOS home-screen (standalone) mode mis-composites backdrop-filter layers
+   near the status bar: controls inside the frosted layer render soft, and the
+   translucent status bar left a bottom gap. `index.html` switches the status
+   bar to opaque `black` and flags standalone launches with `.standalone-pwa`;
+   here the nav and drawer glass become crisp near-solid surfaces instead. */
+html.standalone-pwa .mobile-topbar-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgb(var(--panel-rgb) / 0.96);
+  background-image: none;
+}
+html.standalone-pwa .mobile-drawer-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgb(var(--panel-rgb) / 0.97);
 }
 
 @media (prefers-reduced-motion: reduce) {

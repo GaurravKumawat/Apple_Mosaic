@@ -84,7 +84,7 @@ export function TopBar() {
         <div
           aria-hidden="true"
           className={cn(
-            'pointer-events-none absolute inset-0 -z-10 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200',
+            'mobile-topbar-glass pointer-events-none absolute inset-0 -z-10 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200',
             scrolled
               ? 'theme-panel border-b border-white/[0.09] shadow-[0_10px_30px_rgba(0,0,0,0.25)]'
               : 'theme-gradient-header',
@@ -119,7 +119,7 @@ export function TopBar() {
             <div className="absolute inset-0 bg-black/55 backdrop-blur-md animate-fade-in" onClick={close} />
             <aside className="drawer-enter absolute inset-y-0 left-0 w-[300px] border-r border-white/[0.1] shadow-[20px_0_60px_rgba(0,0,0,0.5)]">
               {/* Glass sits on its own empty layer so drawer content stays sharp on iOS. */}
-              <div aria-hidden="true" className="theme-panel-strong pointer-events-none absolute inset-0 backdrop-blur-2xl backdrop-saturate-150" />
+              <div aria-hidden="true" className="mobile-drawer-glass theme-panel-strong pointer-events-none absolute inset-0 backdrop-blur-2xl backdrop-saturate-150" />
               <div className="pt-safe relative z-10 flex h-full flex-col">
                 <div className="flex h-[52px] shrink-0 items-center justify-between px-4">
                   <BrandMark compact />
