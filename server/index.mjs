@@ -302,9 +302,6 @@ if (fs.existsSync(DIST)) {
   });
 }
 
-import { searchDiag } from './searchdiag.mjs';
-app.get('/api/search-diag', wrap(async (req, res) => res.json(await searchDiag())));
-
 // 404 for unknown API routes
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 

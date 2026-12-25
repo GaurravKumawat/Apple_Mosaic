@@ -43,14 +43,23 @@ const KIND_WORDS = new Set([
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// The InnerTube search endpoint answers datacenter egress (Render, etc.) with
+// Google's 403 "Sorry..." page while the public /search page still renders the
+// same result data. Remember API blocks briefly so later searches skip it.
+const SEARCH_API_BLOCK_MS = 10 * 60_000;
+let searchApiBlockedUntil = 0;
+const searchHtmlInflight = new Map();
+
 export async function innertube(endpoint, body, timeout = 15000) {
   const res = await fetchWithTimeout(`${YT_BASE}/${endpoint}?prettyPrint=false`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept-Language': 'en-US,en;q=0.9',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'User-Agent': BROWSER_UA,
       Origin: 'https://music.youtube.com',
       Referer: 'https://music.youtube.com/',
     },
@@ -520,13 +529,103 @@ function dedupeBy(items, keyFn) {
 // ---------------------------------------------------------------------------
 // High-level API
 // ---------------------------------------------------------------------------
+function decodeJsString(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c !== '\\') {
+      out += c;
+      continue;
+    }
+    const n = raw[++i];
+    if (n === 'x') {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else if (n === 'u') {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16));
+      i += 4;
+    } else if (n === 'n') out += '\n';
+    else if (n === 'r') out += '\r';
+    else if (n === 't') out += '\t';
+    else if (n === 'b') out += '\b';
+    else if (n === 'f') out += '\f';
+    else if (n === 'v') out += '\v';
+    else if (n === '0') out += '\0';
+    else out += n;
+  }
+  return out;
+}
+
+/** Pull the `/search` initialData JSON out of the server-rendered HTML page. */
+function searchDataFromHtml(html) {
+  const re = /initialData\.push\(\{\s*path:\s*'((?:[^'\\]|\\.)*)',\s*params:[\s\S]*?,\s*data:\s*'((?:[^'\\]|\\.)*)'\s*\}\)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    if (decodeJsString(m[1]) !== '/search') continue;
+    try {
+      const data = JSON.parse(decodeJsString(m[2]));
+      if (data?.contents?.tabbedSearchResultsRenderer) return data;
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+/** Fallback search that reads results from the public YouTube Music search page. */
+async function searchHtmlRaw(query) {
+  const key = `search-html:${query.toLowerCase()}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const inflight = searchHtmlInflight.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const res = await fetchWithTimeout(
+      `https://music.youtube.com/search?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': BROWSER_UA,
+        },
+      },
+      20000,
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`YouTube Music search page responded ${res.status}: ${text.slice(0, 120)}`);
+    }
+    const html = await res.text();
+    const data = searchDataFromHtml(html);
+    if (!data) throw new Error('YouTube Music search page contained no results');
+    cache.set(key, data, TTL.search);
+    return data;
+  })().finally(() => searchHtmlInflight.delete(key));
+  searchHtmlInflight.set(key, task);
+  return task;
+}
+
 export async function searchRaw(query, type = 'all') {
   const body = { query };
   if (type !== 'all' && SEARCH_PARAMS[type]) body.params = SEARCH_PARAMS[type];
   const key = `search:${type}:${query.toLowerCase()}`;
   const cached = cache.get(key);
   if (cached) return cached;
-  const raw = await innertube('search', body);
+
+  let raw;
+  if (Date.now() < searchApiBlockedUntil) {
+    raw = await searchHtmlRaw(query);
+  } else {
+    try {
+      raw = await innertube('search', body);
+    } catch (err) {
+      if (/responded (403|429)/.test(String(err?.message))) {
+        searchApiBlockedUntil = Date.now() + SEARCH_API_BLOCK_MS;
+      }
+      raw = await searchHtmlRaw(query);
+    }
+  }
   cache.set(key, raw, TTL.search);
   return raw;
 }
