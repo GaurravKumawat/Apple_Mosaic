@@ -76,20 +76,21 @@ export function TopBar() {
 
   return (
     <>
+      {/* Header glass lives on its own fixed sibling layer (not inside the
+          <header>), so WebKit never rasterises the logo/buttons together with
+          the backdrop-filter. iOS home-screen mode mis-composited glass that
+          overlapped the translucent status bar; with the opaque `black` status
+          bar the glass starts below the clock and renders cleanly again. */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'mobile-topbar mobile-topbar-glass pointer-events-none fixed inset-x-0 top-0 z-30 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200 lg:hidden',
+          scrolled
+            ? 'theme-panel border-b border-white/[0.09] shadow-[0_10px_30px_rgba(0,0,0,0.25)]'
+            : 'theme-gradient-header',
+        )}
+      />
       <header className="mobile-topbar fixed inset-x-0 top-0 z-40 flex items-center justify-between px-4 lg:hidden">
-        {/* Keep backdrop-filter on an empty layer behind the controls. In iOS
-            home-screen (standalone) mode WebKit rasterises the backdrop-filter
-            element's whole layer, children included, at low resolution, which
-            made the logo and buttons look blurred. */}
-        <div
-          aria-hidden="true"
-          className={cn(
-            'mobile-topbar-glass pointer-events-none absolute inset-0 -z-10 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200',
-            scrolled
-              ? 'theme-panel border-b border-white/[0.09] shadow-[0_10px_30px_rgba(0,0,0,0.25)]'
-              : 'theme-gradient-header',
-          )}
-        />
         <button
           type="button"
           aria-label="Open menu"
@@ -117,9 +118,14 @@ export function TopBar() {
         createPortal(
           <div className="fixed inset-0 z-[90] lg:hidden">
             <div className="absolute inset-0 bg-black/55 backdrop-blur-md animate-fade-in" onClick={close} />
-            <aside className="drawer-enter absolute inset-y-0 left-0 w-[300px] border-r border-white/[0.1] shadow-[20px_0_60px_rgba(0,0,0,0.5)]">
-              {/* Glass sits on its own empty layer so drawer content stays sharp on iOS. */}
-              <div aria-hidden="true" className="mobile-drawer-glass theme-panel-strong pointer-events-none absolute inset-0 backdrop-blur-2xl backdrop-saturate-150" />
+            {/* Glass and drawer content animate as sibling layers: the blur
+                only ever sits on the empty glass layer, never on a parent of
+                the links/search/footer, so text stays crisp on iOS. */}
+            <div
+              aria-hidden="true"
+              className="mobile-drawer-glass drawer-enter theme-panel-strong pointer-events-none absolute inset-y-0 left-0 w-[300px] border-r border-white/[0.1] shadow-[20px_0_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl backdrop-saturate-150"
+            />
+            <aside className="drawer-enter absolute inset-y-0 left-0 w-[300px]">
               <div className="pt-safe relative z-10 flex h-full flex-col">
                 <div className="flex h-[52px] shrink-0 items-center justify-between px-4">
                   <BrandMark compact />

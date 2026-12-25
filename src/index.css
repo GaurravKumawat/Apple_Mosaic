@@ -667,23 +667,6 @@ a:focus:not(:focus-visible) {
   }
 }
 
-/* iOS home-screen (standalone) mode mis-composites backdrop-filter layers
-   near the status bar: controls inside the frosted layer render soft, and the
-   translucent status bar left a bottom gap. `index.html` switches the status
-   bar to opaque `black` and flags standalone launches with `.standalone-pwa`;
-   here the nav and drawer glass become crisp near-solid surfaces instead. */
-html.standalone-pwa .mobile-topbar-glass {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background-color: rgb(var(--panel-rgb) / 0.96);
-  background-image: none;
-}
-html.standalone-pwa .mobile-drawer-glass {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background-color: rgb(var(--panel-rgb) / 0.97);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

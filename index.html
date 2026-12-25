@@ -6,21 +6,16 @@
     <meta name="theme-color" content="#0b0b0d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <!-- Opaque status bar: `black-translucent` on iOS standalone left a
-         status-bar-height dead gap at the bottom and blurred the nav controls. -->
+    <!-- Opaque status bar. `black-translucent` made iOS 26 lay out the
+         standalone WebView one status-bar height short, leaving a dead gap at
+         the bottom and mis-compositing the header's frosted glass. With
+         `black` the app fills everything below the status bar and the glass
+         renders cleanly. -->
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="description" content="Apple Music Web — a fluid, frosted-glass music player powered by YouTube Music, Apple Music artwork and synced lyrics." />
     <link rel="icon" type="image/png" href="/Apple%20Music.png" />
     <link rel="apple-touch-icon" href="/Apple%20Music.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <script>
-      // Flag home-screen / installed launches before first paint. iOS standalone
-      // mode mis-composites backdrop-filter layers near the status bar, so the
-      // CSS swaps the nav and drawer glass for solid surfaces there.
-      if (window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches) {
-        document.documentElement.classList.add('standalone-pwa');
-      }
-    </script>
     <link rel="preconnect" href="https://is1-ssl.mzstatic.com" />
     <link rel="preconnect" href="https://yt3.googleusercontent.com" />
     <title>Apple Music Web — Web Player</title>
