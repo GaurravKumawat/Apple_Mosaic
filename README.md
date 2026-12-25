@@ -56,6 +56,7 @@ docker compose --profile https up -d --build
 - The same `Dockerfile` works on managed Docker hosts (Railway, Render, Fly.io): set `CORS_ORIGINS` to the Vercel URL, attach a persistent volume at `/app/.cache`, and use the HTTPS URL those platforms provide. A VPS is preferable for bulk ZIP downloads because it has no PaaS request timeout and no idle spin-down.
 - The image bundles Linux `yt-dlp` and `ffmpeg`. Optional YouTube cookies can be mounted at `/app/bin/cookies.txt` (see the commented line in `docker-compose.yml`).
 - Datacenter IPs may be challenged by YouTube more often than a home connection; downloads fall back to the relay chain automatically, and cookies/residential IPs make direct yt-dlp downloads more reliable.
+- On hosts whose egress IP is blocked by YouTube (for example Render's free tier), the browser plays and downloads from the direct Invidious companion candidates using the listener's own connection, with `/api/audio` and `/api/download` as fallbacks. Search falls back to the public YouTube Music search page when the InnerTube search API is blocked. A VPS (or configured cookies) is still recommended when server-side yt-dlp and bulk ZIP downloads must work reliably from the host itself.
 
 ### 2. Point Vercel at the backend
 
@@ -63,7 +64,7 @@ In the Vercel project, open **Settings → Environment Variables** and add:
 
 - `VITE_API_BASE_URL` = `https://api.yourdomain.com` (no `/api` suffix; use `http://localhost:8787` only for local split testing)
 
-Then redeploy the project. Vite bakes this value in at build time; search, streaming, artwork, lyrics, single downloads and bulk ZIPs go to the Docker backend while the UI stays on Vercel. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`.
+Then redeploy the project. Vite bakes this value in at build time; search, streaming, artwork, lyrics, single downloads and bulk ZIPs go to the Docker backend while the UI stays on Vercel. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`. `vercel.json` rewrites app routes such as `/library` and `/search` to `index.html`, so deep links and reloads work while static assets (including `/sw.js`) are still served directly.
 
 ## Downloads & offline listening
 
@@ -71,7 +72,7 @@ Every track's `•••` menu (song rows, album/playlist pages, right-click, pl
 
 | Option | What it does |
 | --- | --- |
-| **Download .m4a File** | Streams the full AAC (itag 140) `.m4a` from `/api/download/:id` as a normal browser file download (`Artist - Title.m4a`, Range supported). |
+| **Download .m4a File** | Saves the full AAC (itag 140) `.m4a` as a browser file download (`Artist - Title.m4a`). The browser first tries the direct companion candidates from `/api/stream` so it works even when the backend egress is blocked, then falls back to `/api/download/:id` (Range supported). |
 | **Save for Offline** | Fetches the same `.m4a` and stores it (plus metadata and cover thumbnail) as Blobs in IndexedDB (`am-offline`), so the track plays with **zero network**. |
 
 How the server produces files (`server/download.mjs`):
