@@ -35,9 +35,9 @@ npm start          # serves the production build on http://localhost:8787
 - Phone on the same Wi-Fi: `http://<your-lan-ip>:8787` (e.g. `http://192.168.0.106:8787`)
 - Dev mode: `npm run dev` (API on `:8787`, Vite on `:5173`). The service worker is only registered in production builds.
 
-## Deploy (Vercel frontend + Docker backend)
+## Deploy (Vercel frontend + serverless metadata + Docker backend)
 
-Vercel serves the static Vite build; the Node API, yt-dlp downloads and long-running bulk ZIP jobs run on a persistent Linux Docker host. The repo includes `Dockerfile`, `docker-compose.yml` and `Caddyfile` for the backend.
+Vercel serves the static Vite build and the same-origin metadata API (`api/gateway.mjs`): editorial feeds, search/suggestions, detail pages, stream candidate resolution, lyrics, artwork and the image proxy. The Docker backend (Render in production) is kept for yt-dlp `.m4a` downloads, long-running bulk ZIP jobs and the `/api/audio` relay fallback. The repo includes `Dockerfile`, `docker-compose.yml` and `Caddyfile` for the backend.
 
 ### 1. Deploy the backend (VPS with Docker Compose)
 
@@ -64,7 +64,9 @@ In the Vercel project, open **Settings → Environment Variables** and add:
 
 - `VITE_API_BASE_URL` = `https://api.yourdomain.com` (no `/api` suffix; use `http://localhost:8787` only for local split testing)
 
-Then redeploy the project. Vite bakes this value in at build time; search, streaming, artwork, lyrics, single downloads and bulk ZIPs go to the Docker backend while the UI stays on Vercel. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`. `vercel.json` rewrites app routes such as `/library` and `/search` to `index.html`, so deep links and reloads work while static assets (including `/sw.js`) are still served directly.
+Then redeploy the project. Vite bakes this value in at build time. Only downloads (`/api/download/:id`, `/api/download/bulk`) and the `/api/audio/:id` relay fallback use this origin; browsing, search, lyrics, artwork, images and `/api/stream` stay same-origin and are served by Vercel Functions. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`.
+
+`vercel.json` rewrites `/api/:path*` to the single `api/gateway.mjs` function (configured for the `bom1` region, 30 s max duration) and app routes such as `/library` and `/search` to `index.html`, so deep links and reloads work while static assets (including `/sw.js`) are still served directly. Metadata responses are cached at Vercel's edge with `s-maxage` + `stale-while-revalidate`.
 
 ## Downloads & offline listening
 
@@ -120,6 +122,8 @@ The app is a PWA-style offline shell:
 ## Project layout
 
 ```
+api/
+  gateway.mjs    Vercel Function: metadata, search, stream candidates, lyrics, artwork, image proxy
 server/
   index.mjs      Express API + static dist serving (SPA fallback)
   ytmusic.mjs    InnerTube metadata, curated editorial feeds, search
@@ -128,6 +132,7 @@ server/
   tagger.mjs     Embeds metadata, iTunes artwork and plain lyrics into .m4a via ffmpeg
   bulk.mjs       Streaming ZIP writer for bulk library downloads
   media.mjs      Artwork (iTunes + Apple Music page fallback) & lyrics (Lastwave word sync + LRCLIB fallback)
+  imgproxy.mjs   Same-origin image proxy for YouTube/Google artwork hosts
   cache.mjs      TTL cache + fetch helpers
 src/
   store/player.ts      Audio engine, queue, offline blob playback, Media Session
@@ -145,6 +150,8 @@ bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
 ```
 
 ## API quick reference
+
+In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below except `GET /api/download/:id`, `POST /api/download/bulk` and `GET /api/audio/:id`, which run on the Docker backend. The Express server exposes all routes for local development and combined hosting.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -165,7 +172,7 @@ bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
 ## Environment variables
 
 - `PORT` (default `8787`)
-- `VITE_API_BASE_URL` — frontend build-time backend origin for split hosting (e.g. `https://api.yourdomain.com`, no `/api` suffix). Empty means same-origin / Vite dev proxy.
+- `VITE_API_BASE_URL` — frontend build-time Docker backend origin for split hosting (e.g. `https://api.yourdomain.com`, no `/api` suffix). Used for downloads, bulk ZIP downloads and the `/api/audio` relay fallback; metadata, search, lyrics, artwork, images and `/api/stream` are same-origin Vercel Functions. Empty means same-origin / Vite dev proxy.
 - `CORS_ORIGINS` — comma-separated list of frontend origins allowed to call the API (default `*`). Set to `https://apple-mosaic.vercel.app` in production, plus any preview URLs you use.
 - `YTDLP_PATH` — custom yt-dlp executable
 - `YTDLP_COOKIES` — optional Netscape-format `cookies.txt` file for an authenticated (Premium) YouTube session. This unlocks genuine 256 kbps AAC (itag 141) downloads where YouTube offers them. Alternatively save the file as `bin/cookies.txt` or `cookies.txt` in the project root. Without cookies, YouTube anonymously serves at most ~130 kbps AAC (itag 140); nothing is ever transcoded/upscaled, audio is copied as-is (`-c:a copy`).
