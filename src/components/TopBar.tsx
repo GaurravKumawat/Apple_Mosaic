@@ -78,9 +78,9 @@ export function TopBar() {
     <>
       {/* Header glass lives on its own fixed sibling layer (not inside the
           <header>), so WebKit never rasterises the logo/buttons together with
-          the backdrop-filter. iOS home-screen mode mis-composited glass that
-          overlapped the translucent status bar; with the opaque `black` status
-          bar the glass starts below the clock and renders cleanly again. */}
+          the backdrop-filter layer. It runs full-height behind the translucent
+          status bar for the edge-to-edge frosted look while the controls sit
+          in the separate opaque-free <header> layer below the clock. */}
       <div
         aria-hidden="true"
         className={cn(

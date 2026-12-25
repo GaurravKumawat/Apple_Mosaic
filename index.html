@@ -6,12 +6,42 @@
     <meta name="theme-color" content="#0b0b0d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <!-- Opaque status bar. `black-translucent` made iOS 26 lay out the
-         standalone WebView one status-bar height short, leaving a dead gap at
-         the bottom and mis-compositing the header's frosted glass. With
-         `black` the app fills everything below the status bar and the glass
-         renders cleanly. -->
-    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <!-- Translucent status bar: the frosted header glass runs edge-to-edge
+         behind the clock. iOS standalone then lays the page out one status-bar
+         height short (e.g. 762 instead of 812), which used to leave a dead
+         strip at the bottom; the script below measures that shortfall and CSS
+         stretches the app shell to the physical screen height. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      (function () {
+        var root = document.documentElement;
+        if (window.navigator.standalone !== true) return;
+        function fit() {
+          var portrait = window.innerWidth < window.innerHeight;
+          var longSide = Math.max(window.screen.width, window.screen.height);
+          var shortSide = Math.min(window.screen.width, window.screen.height);
+          var physical = portrait ? longSide : shortSide;
+          var vh = window.innerHeight || 0;
+          var ch = document.documentElement.clientHeight || vh;
+          var layoutH = vh && ch ? Math.min(vh, ch) : (vh || ch);
+          var extra = Math.max(0, Math.round(physical - layoutH));
+          if (extra > 0 && extra <= 100) {
+            root.style.setProperty('--pwa-fill-extra', extra + 'px');
+            root.style.setProperty('--pwa-fill-height', physical + 'px');
+            root.classList.add('ios-viewport-short');
+          } else {
+            root.style.removeProperty('--pwa-fill-extra');
+            root.style.removeProperty('--pwa-fill-height');
+            root.classList.remove('ios-viewport-short');
+          }
+        }
+        fit();
+        document.addEventListener('DOMContentLoaded', fit);
+        window.addEventListener('load', fit);
+        window.addEventListener('resize', fit);
+        window.addEventListener('orientationchange', function () { setTimeout(fit, 250); });
+      })();
+    </script>
     <meta name="description" content="Apple Music Web — a fluid, frosted-glass music player powered by YouTube Music, Apple Music artwork and synced lyrics." />
     <link rel="icon" type="image/png" href="/Apple%20Music.png" />
     <link rel="apple-touch-icon" href="/Apple%20Music.png" />
