@@ -195,7 +195,7 @@ async function testInnerTube(videoId) {
   );
 }
 
-function testYtDlp(videoId) {
+function testYtDlp(videoId, extraArgs = []) {
   return timed(
     () =>
       new Promise((resolve) => {
@@ -203,13 +203,15 @@ function testYtDlp(videoId) {
         if (!fs.existsSync(bin)) return resolve({ bin, missing: true });
         execFile(
           bin,
-          ['-f', '140/bestaudio', '--no-playlist', '--no-warnings', '--socket-timeout', '15', '-g', `https://www.youtube.com/watch?v=${videoId}`],
-          { timeout: 30_000, maxBuffer: 1024 * 1024 },
+          [...extraArgs, '-f', '140/bestaudio', '--no-playlist', '--no-warnings', '--socket-timeout', '20', '-g', `https://www.youtube.com/watch?v=${videoId}`],
+          { timeout: 45_000, maxBuffer: 1024 * 1024 },
           (err, stdout, stderr) => {
             resolve({
               bin,
+              args: extraArgs,
               code: err ? err.code ?? 1 : 0,
               gotUrl: /googlevideo\.com/.test(stdout || ''),
+              urlHost: /https?:\/\/([^/]+)/.exec(stdout || '')?.[1] || '',
               stderr: clip(stderr || err?.message || '', 420),
             });
           },
@@ -227,12 +229,14 @@ export async function runDiagnostics(videoId) {
       }).then((r) => ({ url, ...r })),
     ),
   );
-  const [invidious, cobalt, piped, innertube, ytdlp] = await Promise.all([
+  const [invidious, cobalt, piped, innertube, ytdlp, ytdlpNode, ytdlpNodeWeb] = await Promise.all([
     testInvidious(videoId),
     testCobalt(videoId),
     testPiped(videoId),
     testInnerTube(videoId),
-    testYtDlp(videoId),
+    testYtDlp(videoId, ['--js-runtimes', 'node']),
+    testYtDlp(videoId, ['--js-runtimes', 'node', '--remote-components', 'ejs:github']),
+    testYtDlp(videoId, ['--js-runtimes', 'node', '--extractor-args', 'youtube:player_client=web_safari,web,mweb']),
   ]);
   return {
     node: process.version,
@@ -248,5 +252,7 @@ export async function runDiagnostics(videoId) {
     piped,
     innertube,
     ytdlp,
+    ytdlpNode,
+    ytdlpNodeWeb,
   };
 }
