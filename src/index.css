@@ -648,11 +648,12 @@ a:focus:not(:focus-visible) {
   padding-top: var(--safe-top);
 }
 
-/* Fixed mobile top bar + matching scroll-area offset. In edge-to-edge views
-   (`viewport-fit=cover`: iOS home-screen standalone with the translucent
-   status bar, and browser views exposing status-bar insets) both must include
-   the top safe-area inset so the persistent frosted glass layer covers the
-   status bar area while the controls sit below the clock. */
+/* Fixed mobile top bar + matching scroll-area offset. Wherever the WebView
+   extends under the status bar (`viewport-fit=cover`, e.g. standalone on
+   notched iPhones) both must include the top safe-area inset or the header
+   sits under the clock and the page top is clipped. Standalone launches now
+   use an opaque `black` status bar, so env(safe-area-inset-top) is 0 there
+   and the header is a plain 52px below the system status bar. */
 .mobile-topbar {
   height: calc(var(--topbar-h) + var(--safe-top));
   padding-top: var(--safe-top);
@@ -664,21 +665,6 @@ a:focus:not(:focus-visible) {
   .mobile-main-top {
     padding-top: 0;
   }
-}
-
-/* iOS home-screen launches with the translucent status bar (the frosted glass
-   header runs edge-to-edge behind the clock) can lay the page out one
-   status-bar height short (e.g. 762 instead of 812 on an iPhone 13 mini).
-   The inline script in index.html measures that shortfall and flags the
-   document; stretch the app shell to the physical screen height and make it
-   the containing block for every fixed layer and body portal, so the bottom
-   strip is filled and the mini player, sheets and drawer stay anchored to the
-   real screen edges. Safari tabs and desktop PWAs never get this class. */
-html.ios-viewport-short body {
-  position: fixed;
-  inset: 0 0 auto 0;
-  height: var(--pwa-fill-height, calc(100dvh + var(--pwa-fill-extra, 0px)));
-  contain: layout;
 }
 
 @media (prefers-reduced-motion: reduce) {

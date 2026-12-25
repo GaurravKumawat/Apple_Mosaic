@@ -491,7 +491,7 @@ export function SettingsModal() {
   return createPortal(
     <div className="fixed inset-0 z-[120] flex items-stretch justify-center sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="Settings">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-xl animate-fade-in" onClick={close} />
-      <div className="glass-pop relative flex h-full w-full max-w-[780px] flex-col overflow-hidden rounded-none pt-[var(--safe-top)] animate-fade-in sm:h-auto sm:max-h-[82vh] sm:rounded-[20px] sm:pt-0 sm:animate-scale-in">
+      <div className="glass-pop relative flex h-[100dvh] w-full max-w-[780px] flex-col overflow-hidden rounded-none pt-[var(--safe-top)] animate-fade-in sm:h-auto sm:max-h-[82vh] sm:rounded-[20px] sm:pt-0 sm:animate-scale-in">
         <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-4 py-2.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-2.5">
             <span className="grid h-7 w-7 place-items-center rounded-full bg-white/[0.08] text-white/85 sm:h-8 sm:w-8">
