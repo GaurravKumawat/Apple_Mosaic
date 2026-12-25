@@ -131,8 +131,8 @@ export default function App() {
         <main
           id="main-scroll"
           className={cn(
-            'scroll-area h-full overflow-y-auto overflow-x-hidden pt-[52px] transition-[padding] duration-300 lg:pt-0',
-            hasTrack ? 'pb-[84px] lg:pb-[104px]' : 'pb-[24px]',
+            'scroll-area mobile-main-top h-full overflow-y-auto overflow-x-hidden transition-[padding] duration-300',
+            hasTrack ? 'pb-[calc(var(--safe-bottom)+84px)] lg:pb-[104px]' : 'pb-[calc(var(--safe-bottom)+24px)]',
           )}
         >
           <div key={location.pathname} className="page-enter min-h-full">

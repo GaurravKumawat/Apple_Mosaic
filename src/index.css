@@ -25,6 +25,10 @@
   --panel-rgb: 28 28 30;
   --glass-rgb: 38 38 40;
   --pop-rgb: 42 42 44;
+  /* iOS safe areas (non-zero in standalone/home-screen mode on notched phones). */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --topbar-h: 52px;
   color-scheme: dark;
 }
 
@@ -638,10 +642,27 @@ a:focus:not(:focus-visible) {
 }
 
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--safe-bottom);
 }
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--safe-top);
+}
+
+/* Fixed mobile top bar + matching scroll-area offset. In an iOS home-screen PWA
+   (`black-translucent` status bar + `viewport-fit=cover`) the WebView starts at
+   the very top of the screen, so both must include the top safe-area inset or
+   the header sits under the clock/notch and the page top is clipped. */
+.mobile-topbar {
+  height: calc(var(--topbar-h) + var(--safe-top));
+  padding-top: var(--safe-top);
+}
+.mobile-main-top {
+  padding-top: calc(var(--topbar-h) + var(--safe-top));
+}
+@media (min-width: 1024px) {
+  .mobile-main-top {
+    padding-top: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

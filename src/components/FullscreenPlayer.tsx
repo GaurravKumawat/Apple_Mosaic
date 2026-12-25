@@ -203,7 +203,7 @@ export function FullscreenPlayer() {
         {/* Grabber / drag handle (swipe down to close) */}
         <div
           {...dragHandlers}
-          className="pt-safe flex h-[40px] shrink-0 cursor-grab touch-none items-center justify-center active:cursor-grabbing"
+          className="pt-safe flex min-h-[40px] shrink-0 cursor-grab touch-none items-center justify-center active:cursor-grabbing"
         >
           <span className="h-[5px] w-[42px] rounded-full bg-white/40" />
         </div>
@@ -274,7 +274,7 @@ export function FullscreenPlayer() {
         <BottomToolbar
           active={activeTab}
           onSelect={(tab) => setFullscreen(true, view === tab ? 'now' : tab)}
-          className="shrink-0 px-6 pb-[max(env(safe-area-inset-bottom),12px)] pt-2"
+          className="shrink-0 px-6 pb-[max(var(--safe-bottom),12px)] pt-2"
         />
       </div>
     </div>,

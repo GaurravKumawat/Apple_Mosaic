@@ -176,7 +176,7 @@ function Tray({ track }: { track: Track }) {
           </div>
         </div>
 
-        <div className="scroll-area min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] sm:pb-3">
+        <div className="scroll-area min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[calc(var(--safe-bottom)+12px)] sm:pb-3">
           {subItems ? (
             <>
               <button

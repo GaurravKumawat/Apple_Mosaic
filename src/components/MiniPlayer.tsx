@@ -101,7 +101,7 @@ export function MiniPlayer() {
   return (
     <div
       className={cn(
-        'fixed inset-x-2.5 bottom-[max(env(safe-area-inset-bottom),10px)] z-40 transition-[transform,opacity] duration-300 lg:hidden',
+        'fixed inset-x-2.5 bottom-[max(var(--safe-bottom),10px)] z-40 transition-[transform,opacity] duration-300 lg:hidden',
         hidden && 'pointer-events-none',
       )}
       style={{

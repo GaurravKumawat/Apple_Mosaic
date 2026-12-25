@@ -19,7 +19,7 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+84px)] z-[60] flex justify-center px-3 lg:bottom-[96px]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--safe-bottom)+84px)] z-[60] flex justify-center px-3 lg:bottom-[96px]">
       <div
         role="toolbar"
         aria-label="Bulk download actions"

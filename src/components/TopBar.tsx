@@ -78,7 +78,7 @@ export function TopBar() {
     <>
       <header
         className={cn(
-          'fixed inset-x-0 top-0 z-40 flex h-[52px] items-center justify-between px-4 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200 lg:hidden',
+          'mobile-topbar fixed inset-x-0 top-0 z-40 flex items-center justify-between px-4 backdrop-blur-2xl backdrop-saturate-150 transition-all duration-200 lg:hidden',
           scrolled
             ? 'theme-panel border-b border-white/[0.09] shadow-[0_10px_30px_rgba(0,0,0,0.25)]'
             : 'theme-gradient-header',
@@ -111,7 +111,7 @@ export function TopBar() {
         createPortal(
           <div className="fixed inset-0 z-[90] lg:hidden">
             <div className="absolute inset-0 bg-black/55 backdrop-blur-md animate-fade-in" onClick={close} />
-            <aside className="drawer-enter theme-panel-strong absolute inset-y-0 left-0 flex w-[300px] flex-col border-r border-white/[0.1] shadow-[20px_0_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl backdrop-saturate-150">
+            <aside className="drawer-enter theme-panel-strong pt-safe absolute inset-y-0 left-0 flex w-[300px] flex-col border-r border-white/[0.1] shadow-[20px_0_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl backdrop-saturate-150">
               <div className="flex h-[52px] shrink-0 items-center justify-between px-4">
                 <BrandMark compact />
                 <button
