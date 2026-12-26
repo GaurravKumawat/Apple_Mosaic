@@ -8,6 +8,10 @@
   },
   "rewrites": [
     {
+      "source": "/sb/:path*",
+      "destination": "https://uxanfqzhhnyfnpraxeyy.supabase.co/:path*"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/gateway?__am_path=:path*"
     },

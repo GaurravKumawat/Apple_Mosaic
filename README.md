@@ -105,7 +105,9 @@ In the Vercel project, open **Settings → Environment Variables** and add (for 
 - `VITE_SUPABASE_URL` = `https://<project-ref>.supabase.co`
 - `VITE_SUPABASE_ANON_KEY` = your Supabase publishable/anon key
 
-Then redeploy the project. Vite bakes these values in at build time. Downloads (`/api/download/:id`, `/api/download/bulk`) and the `/api/audio/:id` relay fallback use `VITE_API_BASE_URL`; accounts (`/auth/v1/*`) and library sync (`/rest/v1/user_libraries`) go directly to `VITE_SUPABASE_URL`; browsing, search, lyrics, artwork, images and `/api/stream` stay same-origin and are served by Vercel Functions. For local development, put the two `VITE_SUPABASE_*` values in `.env` and leave `VITE_API_BASE_URL` unset (Vite proxy / same-origin Express).
+Then redeploy the project. Vite bakes these values in at build time. Downloads (`/api/download/:id`, `/api/download/bulk`) and the `/api/audio/:id` relay fallback use `VITE_API_BASE_URL`; browsing, search, lyrics, artwork, images and `/api/stream` stay same-origin and are served by Vercel Functions. For local development, put the two `VITE_SUPABASE_*` values in `.env` and leave `VITE_API_BASE_URL` unset (Vite proxy / same-origin Express).
+
+On `*.vercel.app` hosts the app routes Supabase Auth/PostgREST through the same-origin `/sb/*` rewrite in `vercel.json`, which Vercel proxies to the Supabase project. That keeps sign-in and library sync working even on networks/ISPs where `*.supabase.co` is blocked or resolved incorrectly (the browser only needs to reach Vercel). On other origins the configured `VITE_SUPABASE_URL` is used directly. If you fork the project and point `vercel.json` at your own Supabase project, update the `/sb/:path*` destination there too.
 
 `vercel.json` rewrites `/api/:path*` to the single `api/gateway.mjs` function (configured for the `bom1` region, 30 s max duration) and app routes such as `/library` and `/search` to `index.html`, so deep links and reloads work while static assets (including `/sw.js`) are still served directly. Metadata responses are cached at Vercel's edge with `s-maxage` + `stale-while-revalidate`.
 
