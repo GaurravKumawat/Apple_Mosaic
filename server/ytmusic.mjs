@@ -759,32 +759,49 @@ export async function search(query, type = 'all', clean = 'off', hideVideos = fa
     ...types.map((t) => searchRaw(q, t).catch(() => null)),
   ]);
   const parsedAll = allRaw ? parseSearchResults(allRaw, 'all') : { top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
+  // When the InnerTube search API is rate-limited, searchRaw falls back to the
+  // public search page, which only has the mixed "all" tab. Every typed request
+  // then returns that same raw object; don't misclassify its audio rows as
+  // videos or duplicates as dedicated-tab results.
+  const fallbackOnly = !!allRaw && raws.every((raw) => raw === allRaw);
   const byType = {};
-  types.forEach((t, i) => {
-    const raw = raws[i];
-    byType[t] = raw
-      ? parseSearchResults(raw, t).items
-          .filter((it) => it && it.id)
-          // Everything returned by YouTube Music's dedicated Videos tab is a video.
-          .map((it) => (t === 'videos' && it.kind === 'song' ? { ...it, mediaType: 'video' } : it))
-      : [];
-  });
+  if (!fallbackOnly) {
+    types.forEach((t, i) => {
+      const raw = raws[i];
+      byType[t] = raw
+        ? parseSearchResults(raw, t).items
+            .filter((it) => it && it.id)
+            // Everything returned by YouTube Music's dedicated Videos tab is a video.
+            .map((it) => (t === 'videos' && it.kind === 'song' ? { ...it, mediaType: 'video' } : it))
+        : [];
+    });
+  }
   const pick = (list, kind) => (list || []).filter((it) => it.kind === kind);
   // Filtered song results carry duration + album, so prefer them over the mixed tab.
-  const rawSongs = dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id);
+  const rawSongs = fallbackOnly
+    ? dedupeBy(pick(parsedAll.songs, 'song'), (t) => t.id)
+    : dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id);
   const songs = withoutVideos(rawSongs).slice(0, 20);
   const videos = hide
     ? []
-    : dedupeBy(
-        [
-          ...pick(byType.videos, 'song'),
-          ...rawSongs.filter((t) => t.mediaType === 'video'),
-        ],
-        (t) => t.id,
-      ).slice(0, 16);
-  const albums = dedupeBy([...pick(byType.albums, 'album'), ...parsedAll.albums], (t) => t.id).slice(0, 16);
-  const artists = dedupeBy([...pick(byType.artists, 'artist'), ...parsedAll.artists], (t) => t.id).slice(0, 12);
-  const rawPlaylists = dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id);
+    : fallbackOnly
+      ? rawSongs.filter((t) => t.mediaType === 'video').slice(0, 16)
+      : dedupeBy(
+          [
+            ...pick(byType.videos, 'song'),
+            ...rawSongs.filter((t) => t.mediaType === 'video'),
+          ],
+          (t) => t.id,
+        ).slice(0, 16);
+  const albums = fallbackOnly
+    ? dedupeBy(pick(parsedAll.albums, 'album'), (t) => t.id).slice(0, 16)
+    : dedupeBy([...pick(byType.albums, 'album'), ...parsedAll.albums], (t) => t.id).slice(0, 16);
+  const artists = fallbackOnly
+    ? dedupeBy(pick(parsedAll.artists, 'artist'), (t) => t.id).slice(0, 12)
+    : dedupeBy([...pick(byType.artists, 'artist'), ...parsedAll.artists], (t) => t.id).slice(0, 12);
+  const rawPlaylists = fallbackOnly
+    ? dedupeBy(pick(parsedAll.playlists, 'playlist'), (t) => t.id)
+    : dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id);
   // In Clean Mode keep YouTube Music's own playlists first so user playlists
   // in the raw results can't push them out before filtering/slicing.
   const playlists = (
