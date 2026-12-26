@@ -189,27 +189,27 @@ const CLEAN_OPTIONS: {
   {
     id: 'off',
     name: 'Off',
-    description: 'Show everything YouTube Music returns.',
-    detail: 'No filtering. All artists, songs, albums and playlists appear as usual.',
+    description: 'Show all artists and playlists, with a 1M total play/view floor.',
+    detail: 'No artist, channel or playlist filtering. Tracks under 1M total plays/views are hidden.',
   },
   {
     id: 'light',
     name: 'Light',
-    description: 'Hide @handle channels, no-audience profiles and near-zero-play tracks.',
+    description: 'Hide @handle channels, no-audience profiles and tracks under 1.5M plays/views.',
     detail: 'Keeps genuine smaller artists and YouTube Music’s own playlists; hides random user playlists.',
   },
   {
     id: 'medium',
     name: 'Medium',
     recommended: true,
-    description: 'Only artists with 50K+ monthly audience or subscribers.',
-    detail: 'Removes random covers, low-play tracks, duplicate channels and user playlists. YouTube Music playlists stay.',
+    description: 'Only artists with 50K+ monthly audience or subscribers, and tracks with 2M+ plays/views.',
+    detail: 'Removes random covers, tracks under 2M plays/views, duplicate channels and user playlists. YouTube Music playlists stay.',
   },
   {
     id: 'heavy',
     name: 'Heavy',
-    description: 'Only artists with 100K+ monthly audience or subscribers.',
-    detail: 'Strictest filter — keeps established, well-known artists, popular tracks and official playlists.',
+    description: 'Only artists with 100K+ monthly audience or subscribers, and tracks with 3M+ plays/views.',
+    detail: 'Strictest filter — keeps established artists, official playlists and tracks with 3M+ plays/views.',
   },
 ];
 
@@ -229,7 +229,7 @@ function ContentTab() {
 
       <SectionCard title="Clean Mode">
         <p className="mt-1 text-[12.5px] leading-relaxed text-secondary sm:text-[13px]">
-          Clean Mode hides YouTube user channels, fake covers, duplicate uploads and random user playlists. Search, suggestions and playlists across Home, New and Playlists are filtered; YouTube Music’s own playlists stay. When YouTube Music provides a play or view count, tracks under 1K (Light), 50K (Medium) or 100K (Heavy) are hidden too. Your library and downloads are untouched.
+          Clean Mode hides YouTube user channels, fake covers, duplicate uploads and random user playlists. Search, suggestions and playlists across Home, New and Playlists are filtered; YouTube Music’s own playlists stay. When YouTube Music provides a play or view count (actual lifetime total, not monthly audience), tracks under 1M (Off), 1.5M (Light), 2M (Medium) or 3M (Heavy) are hidden too. Your library and downloads are untouched.
         </p>
         <div role="radiogroup" aria-label="Clean Mode" className="mt-3 grid gap-2.5 sm:mt-3.5 sm:grid-cols-2">
           {CLEAN_OPTIONS.map((opt) => {

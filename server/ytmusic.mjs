@@ -815,12 +815,10 @@ export async function search(query, type = 'all', clean = 'off', hideVideos = fa
       : parsedAll.top
     : parsedAll.top || songs[0] || videos[0] || albums[0] || artists[0] || playlists[0] || null;
   let result = { query: q, top, songs, videos, albums, artists, playlists };
-  if (mode !== 'off') {
-    try {
-      result = await cleanService.filterSearchResults(result, mode);
-    } catch (err) {
-      console.warn(`[clean] search filter failed: ${err?.message || err}`);
-    }
+  try {
+    result = await cleanService.filterSearchResults(result, mode);
+  } catch (err) {
+    console.warn(`[clean] search filter failed: ${err?.message || err}`);
   }
   if (hide) {
     const audioSongs = withoutVideos(result.songs);
@@ -857,19 +855,17 @@ export async function suggestRich(input, clean = 'off', hideVideos = false) {
   let albums = (parsed.albums || []).filter((a) => a && a.kind === 'album' && a.id);
   let artists = (parsed.artists || []).filter((a) => a && a.kind === 'artist' && a.id);
   let playlists = (parsed.playlists || []).filter((p) => p && p.kind === 'playlist' && p.id && !isRadioPlaylist(p));
-  if (mode !== 'off') {
-    try {
-      const filtered = await cleanService.filterSearchResults(
-        { query: q, top: null, songs, videos: [], albums, artists, playlists },
-        mode,
-      );
-      songs = filtered.songs;
-      albums = filtered.albums;
-      artists = filtered.artists;
-      playlists = filtered.playlists;
-    } catch (err) {
-      console.warn(`[clean] suggest filter failed: ${err?.message || err}`);
-    }
+  try {
+    const filtered = await cleanService.filterSearchResults(
+      { query: q, top: null, songs, videos: [], albums, artists, playlists },
+      mode,
+    );
+    songs = filtered.songs;
+    albums = filtered.albums;
+    artists = filtered.artists;
+    playlists = filtered.playlists;
+  } catch (err) {
+    console.warn(`[clean] suggest filter failed: ${err?.message || err}`);
   }
   if (hide) songs = withoutVideos(songs);
   // Mirror Apple Music: song rows first, then a few albums / artists / playlists.
@@ -1211,16 +1207,14 @@ export async function getHome(clean = 'off', hideVideos = false) {
   if (!hide) push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 20) });
 
   let visibleSections = hide ? stripVideoSections(sections) : sections;
-  if (mode !== 'off') {
-    const filtered = await Promise.all(
-      visibleSections.map(async (s) => {
-        if (s.layout === 'moods') return s;
-        const items = await cleanService.filterItems(s.items, mode);
-        return items.length ? { ...s, items } : null;
-      }),
-    );
-    visibleSections = filtered.filter(Boolean);
-  }
+  const filtered = await Promise.all(
+    visibleSections.map(async (s) => {
+      if (s.layout === 'moods') return s;
+      const items = await cleanService.filterItems(s.items, mode);
+      return items.length ? { ...s, items } : null;
+    }),
+  );
+  visibleSections = filtered.filter(Boolean);
 
   const data = { hero, sections: visibleSections, moods: f.moods };
   cache.set(key, data, TTL.home);
@@ -1246,13 +1240,11 @@ export async function getNew(clean = 'off', hideVideos = false) {
   ).slice(0, 8);
   let bestNewSongs = f.allSongs.slice(0, 16);
   let newThisWeek = f.newAlbums.slice(0, 24);
-  if (mode !== 'off') {
-    [heroCards, bestNewSongs, newThisWeek] = await Promise.all([
-      cleanService.filterItems(heroCards, mode),
-      cleanService.filterItems(bestNewSongs, mode),
-      cleanService.filterItems(newThisWeek, mode),
-    ]);
-  }
+  [heroCards, bestNewSongs, newThisWeek] = await Promise.all([
+    cleanService.filterItems(heroCards, mode),
+    cleanService.filterItems(bestNewSongs, mode),
+    cleanService.filterItems(newThisWeek, mode),
+  ]);
   if (hide) bestNewSongs = withoutVideos(bestNewSongs);
   const hero = heroCards.map((c, i) => {
     const base = heroFromCard(c, i);
@@ -1266,15 +1258,13 @@ export async function getNew(clean = 'off', hideVideos = false) {
   if (!hide && f.videos.length) sections.push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 16) });
   if (f.topArtists.length) sections.push({ title: 'Artists to watch', layout: 'circle', items: f.topArtists.slice(0, 16) });
   if (hide) sections = stripVideoSections(sections);
-  if (mode !== 'off') {
-    const filteredSections = await Promise.all(
-      sections.map(async (s) => {
-        const items = await cleanService.filterItems(s.items, mode);
-        return items.length ? { ...s, items } : null;
-      }),
-    );
-    sections = filteredSections.filter(Boolean);
-  }
+  const filteredSections = await Promise.all(
+    sections.map(async (s) => {
+      const items = await cleanService.filterItems(s.items, mode);
+      return items.length ? { ...s, items } : null;
+    }),
+  );
+  sections = filteredSections.filter(Boolean);
   const data = { hero, bestNewSongs, newThisWeek, freshMixes, sections, moods: f.moods };
   cache.set(key, data, TTL.home);
   return data;

@@ -4,22 +4,20 @@
  * and YouTube Music's own editorial playlists.
  *
  * Modes:
- *   off    - no filtering
- *   light  - hide @handle channels and profiles with no audience data; keep
- *            genuine smaller artists and YouTube Music's playlists
- *   medium - require >= 50K monthly audience OR subscribers
- *   heavy  - require >= 100K monthly audience OR subscribers
+ *   off    - no artist/channel/playlist filtering; tracks still need 1M total plays/views
+ *   light  - hide @handle channels, no-audience profiles and tracks under 1.5M
+ *   medium - require >= 50K monthly audience OR subscribers, and tracks >= 2M
+ *   heavy  - require >= 100K monthly audience OR subscribers, and tracks >= 3M
  *
- * When a track's play/view count is available from YouTube Music, it is also
- * used as a hidden quality signal (1K+ Light, 50K+ Medium, 100K+ Heavy) so
- * near-zero-play covers and spam uploads are dropped even if the artist passes
- * the audience check.
+ * Play/view counts are actual lifetime totals reported by YouTube Music (not
+ * monthly listeners). They act as a hidden quality floor in every mode so
+ * low-play covers and spam uploads are dropped even when the artist is known.
  */
 import { TTLCache, mapLimit } from './cache.mjs';
 
 export const CLEAN_MODES = ['off', 'light', 'medium', 'heavy'];
 export const CLEAN_THRESHOLDS = { light: 0, medium: 50_000, heavy: 100_000 };
-export const CLEAN_VIEW_THRESHOLDS = { light: 1_000, medium: 50_000, heavy: 100_000 };
+export const CLEAN_VIEW_THRESHOLDS = { off: 1_000_000, light: 1_500_000, medium: 2_000_000, heavy: 3_000_000 };
 // User/label channels (not artist profiles) need to look established to keep
 // their playlists in Light mode; this keeps official labels while dropping
 // random personal playlists.
@@ -40,10 +38,9 @@ export function parseViewCount(input) {
   return { count, text: m[0].replace(/\s+/g, ' ').trim() };
 }
 
-/** Hidden view/play gate for tracks. Unknown counts are kept untouched. */
+/** Hidden lifetime view/play floor for tracks (applies in every mode). Unknown counts are kept. */
 export function trackPassesViews(item, modeRaw) {
   const mode = parseCleanMode(modeRaw);
-  if (mode === 'off') return true;
   const count = Number(item?.viewCount);
   if (item?.viewCount == null || !Number.isFinite(count)) return true;
   return count >= CLEAN_VIEW_THRESHOLDS[mode];
@@ -280,9 +277,25 @@ export function createCleanService({ browse }) {
     return item;
   }
 
+  function filterSearchResultsByViews(data, mode) {
+    const hasVideos = Array.isArray(data.videos);
+    const songs = (data.songs || []).filter((it) => trackPassesViews(it, mode));
+    const videos = hasVideos ? data.videos.filter((it) => trackPassesViews(it, mode)) : undefined;
+    const albums = data.albums || [];
+    const artists = data.artists || [];
+    const playlists = data.playlists || [];
+    const top = data.top && trackPassesViews(data.top, mode)
+      ? data.top
+      : songs[0] || videos?.[0] || albums[0] || artists[0] || playlists[0] || null;
+    return { ...data, top, songs, ...(hasVideos ? { videos } : {}), albums, artists, playlists };
+  }
+
   async function filterSearchResults(data, modeRaw) {
     const mode = parseCleanMode(modeRaw);
-    if (mode === 'off' || !data) return data;
+    if (!data) return data;
+    // Off keeps every artist/channel/playlist, but still applies the hidden
+    // lifetime view floor without paying for artist-metric lookups.
+    if (mode === 'off') return filterSearchResultsByViews(data, mode);
     const hasVideos = Array.isArray(data.videos);
     const [songs, videos, albums, artists, playlists, topFiltered] = await Promise.all([
       filterByPrimaryArtist(data.songs || [], mode),
@@ -299,7 +312,8 @@ export function createCleanService({ browse }) {
   /** Filter an arbitrary mixed list (cards, songs, artists, playlists) preserving order. */
   async function filterItems(items, modeRaw) {
     const mode = parseCleanMode(modeRaw);
-    if (mode === 'off' || !items?.length) return items || [];
+    if (!items?.length) return items || [];
+    if (mode === 'off') return items.filter((it) => trackPassesViews(it, mode));
     const groups = { song: [], album: [], artist: [], playlist: [] };
     const others = [];
     for (const it of items) {
