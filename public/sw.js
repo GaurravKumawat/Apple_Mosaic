@@ -10,7 +10,8 @@
  *   - artwork images (iTunes / YouTube / /api/img): cache-first into a
  *     persistent `am-images-v1` bucket, so covers are fetched once and then
  *     load instantly (and offline) while browsing
- *   - other /api/*, /sw.js and /sw-manifest.json are never intercepted
+ *   - other /api/*, /sb/* (Supabase proxy), /sw.js and /sw-manifest.json are
+ *     never intercepted
  *   - downloaded music lives in IndexedDB (see src/store/downloads.ts)
  */
 const SHELL_CACHE = '__SW_CACHE_NAME__';
@@ -183,6 +184,9 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  // Same-origin Supabase proxy (Vercel rewrite): live auth/library data must
+  // always hit the network, never the static-asset cache below.
+  if (url.pathname.startsWith('/sb/')) return;
   if (url.pathname === '/sw.js' || url.pathname === '/sw-manifest.json') return;
 
   // SPA navigations: network-first, cached shell as fallback.
