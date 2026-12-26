@@ -130,6 +130,14 @@ let hasPlayedCurrent = false;
 let lastPersist = 0;
 let persistTimer: number | undefined;
 let currentMediaArt = '';
+// Some iOS/Safari builds report a streamed track's `audio.duration` as roughly
+// double its real length (leaving a silent "blank" second half). Remember when
+// that happens for the current load so we keep metadata duration and end the
+// track at the right time.
+let mediaDurationInflated = false;
+let endHandledForLoad = false;
+let lastDurationWatchTime = 0;
+let lastDurationWatchAdvanceAt = 0;
 
 // Automix fade state (Spatial/Automix toggle)
 let mixGain = 1;
@@ -148,6 +156,29 @@ let autoInflight: Promise<void> | null = null;
 let sleepInterval: number | undefined;
 
 const currentOf = (s: { queue: Track[]; index: number }): Track | null => s.queue[s.index] || null;
+
+/** True when the media element claims a far longer duration than track metadata. */
+function isInflatedMediaDuration(trackDuration: number, mediaDuration: number): boolean {
+  const meta = Number.isFinite(trackDuration) && trackDuration > 0 ? trackDuration : 0;
+  const media = Number.isFinite(mediaDuration) && mediaDuration > 0 ? mediaDuration : 0;
+  return meta > 0 && media > meta * 1.15 + 1.5;
+}
+
+/**
+ * Reconcile `audio.duration` with the known track metadata. Normal devices keep
+ * the media element's more precise value; inflated iOS values are ignored.
+ */
+function applyMediaDuration(): number {
+  if (!audio) return 0;
+  const cur = currentOf(usePlayerStore.getState());
+  const meta = cur && cur.duration > 0 ? cur.duration : 0;
+  const raw = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+  if (isInflatedMediaDuration(meta, raw)) mediaDurationInflated = true;
+  else if (raw > 0) mediaDurationInflated = false;
+  const chosen = mediaDurationInflated ? meta : raw || meta;
+  if (chosen > 0) usePlayerStore.setState({ duration: chosen });
+  return chosen;
+}
 
 function persistNow() {
   const s = usePlayerStore.getState();
@@ -514,7 +545,14 @@ async function loadAndPlay(resumeAt = 0) {
   candidateIndex = 0;
   forcedRetry = false;
   hasPlayedCurrent = false;
+  mediaDurationInflated = false;
+  endHandledForLoad = false;
+  lastDurationWatchTime = 0;
+  lastDurationWatchAdvanceAt = 0;
   pendingResume = Math.max(0, resumeAt);
+  if (track?.duration && pendingResume > track.duration) {
+    pendingResume = Math.max(0, track.duration - 0.35);
+  }
   currentMediaArt = '';
   preloadForId = '';
   if (!pendingFadeIn) {
@@ -568,6 +606,8 @@ function stopEngine() {
   candidates = [];
   candidateIndex = 0;
   hasPlayedCurrent = false;
+  mediaDurationInflated = false;
+  endHandledForLoad = false;
   switching = true;
   resetMix();
   clearPreload();
@@ -585,8 +625,17 @@ function stopEngine() {
   }, 30);
 }
 
-function handleEnded() {
+function handleEnded(forced = false) {
+  if (endHandledForLoad) return;
+  endHandledForLoad = true;
   const st = usePlayerStore.getState();
+  if (forced && audio && !audio.paused) {
+    try {
+      audio.pause();
+    } catch {
+      /* ignore */
+    }
+  }
   // Sleep timer set to "End of Track": pause here instead of advancing.
   if (st.sleepMode === 'end') {
     if (audio) audio.pause();
@@ -597,7 +646,14 @@ function handleEnded() {
   }
   if (st.repeat === 'one' && audio) {
     resetMix();
-    audio.currentTime = 0;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+    endHandledForLoad = false;
+    lastDurationWatchTime = 0;
+    lastDurationWatchAdvanceAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     applyVolume();
     audio.play().catch(() => {});
     return;
@@ -612,11 +668,9 @@ function handleEnded() {
 
 if (audio) {
   audio.addEventListener('loadedmetadata', () => {
-    if (Number.isFinite(audio.duration) && audio.duration > 0) {
-      usePlayerStore.setState({ duration: audio.duration });
-    }
+    const chosen = applyMediaDuration();
     if (pendingResume > 0) {
-      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : pendingResume + 1;
+      const dur = chosen || pendingResume + 1;
       try {
         audio.currentTime = Math.min(pendingResume, Math.max(0, dur - 0.35));
       } catch {
@@ -626,19 +680,33 @@ if (audio) {
     }
   });
   audio.addEventListener('durationchange', () => {
-    if (Number.isFinite(audio.duration) && audio.duration > 0) {
-      usePlayerStore.setState({ duration: audio.duration });
-    }
+    applyMediaDuration();
   });
   audio.addEventListener('timeupdate', () => {
     if (switching) return;
     const s = usePlayerStore.getState();
     const cur = currentOf(s);
     if (!cur) return;
-    usePlayerStore.setState({ progress: audio.currentTime });
+    if (!mediaDurationInflated && isInflatedMediaDuration(cur.duration, audio.duration)) {
+      mediaDurationInflated = true;
+      if (cur.duration > 0) usePlayerStore.setState({ duration: cur.duration });
+    }
+    const rawDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const dur = mediaDurationInflated
+      ? cur.duration > 0
+        ? cur.duration
+        : s.duration || 0
+      : rawDur || s.duration || cur.duration || 0;
+    const time = dur > 0 ? Math.min(audio.currentTime, dur) : audio.currentTime;
+    usePlayerStore.setState({ progress: time });
     schedulePersist();
 
-    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : s.duration || cur.duration || 0;
+    // Some iOS builds keep the native media element "playing" in the phantom
+    // second half (or stall at the real end). End the track at metadata duration.
+    if (mediaDurationInflated && cur.duration > 0 && audio.currentTime >= cur.duration) {
+      handleEnded(true);
+      return;
+    }
     const remaining = dur - audio.currentTime;
 
     // Warm the next stream so the handoff at the end of the track is tight.
@@ -696,12 +764,33 @@ if (audio) {
     if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isPlaying: false });
     schedulePersist();
   });
-  audio.addEventListener('ended', handleEnded);
+  audio.addEventListener('ended', () => handleEnded(false));
   audio.addEventListener('error', () => {
     if (switching) return;
     if (!audio.getAttribute('src')) return;
     advanceCandidate(loadToken);
   });
+
+  // Watch for the iOS inflated-duration stall at the real end of the track,
+  // where playback freezes at metadata duration and the native `ended` event
+  // never arrives.
+  window.setInterval(() => {
+    if (!audio || audio.paused || !mediaDurationInflated || endHandledForLoad) return;
+    const st = usePlayerStore.getState();
+    const cur = currentOf(st);
+    if (!cur || cur.duration <= 0) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const t = audio.currentTime;
+    if (t !== lastDurationWatchTime) {
+      lastDurationWatchTime = t;
+      lastDurationWatchAdvanceAt = now;
+    }
+    const stalledFor = now - lastDurationWatchAdvanceAt;
+    const nearEnd = t >= cur.duration - 1.25;
+    if (t >= cur.duration || (nearEnd && stalledFor >= 2000)) {
+      handleEnded(true);
+    }
+  }, 500);
 }
 
 // Media Session action handlers
