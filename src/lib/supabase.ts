@@ -51,6 +51,9 @@ export function getSupabase(): SupabaseClient | null {
       },
       global: {
         headers: { 'X-Client-Info': 'apple-mosaic-web' },
+        // Never serve auth/library reads from the browser's HTTP cache: after
+        // a sync push, another reconcile (or another tab) must see fresh rows.
+        fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
       },
     });
   }
