@@ -5,7 +5,9 @@ import {
 import { BrandMark, MusicNote } from './Logo';
 import { SearchBox } from './SearchBox';
 import { useOfflineStore } from '../store/offline';
+import { useAuthStore } from '../store/auth';
 import { useUIStore } from '../store/ui';
+import { accountDisplayName, accountInitial } from '../lib/user';
 import { cn, hashHue } from '../lib/format';
 
 function NavItem({
@@ -55,6 +57,8 @@ export function PlaylistGlyph({ name, className }: { name: string; className?: s
 export function Sidebar() {
   const online = useOfflineStore((s) => s.online);
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
+  const openAuth = useUIStore((s) => s.openAuth);
+  const user = useAuthStore((s) => s.user);
 
   return (
     <aside className="theme-panel fixed inset-y-0 left-0 z-50 hidden w-[252px] flex-col border-r border-white/[0.09] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)] backdrop-blur-2xl backdrop-saturate-150 lg:flex">
@@ -98,13 +102,39 @@ export function Sidebar() {
           <Settings className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
           <span className="truncate">Settings</span>
         </button>
-        <button
-          type="button"
-          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-white text-[14px] font-semibold text-black transition-colors hover:bg-white/90 active:scale-[0.98]"
-        >
-          <User className="h-[14px] w-[14px]" strokeWidth={2.4} />
-          Sign In
-        </button>
+        {user ? (
+          <button
+            type="button"
+            aria-label="Account"
+            onClick={() => openAuth('signin')}
+            className="flex h-9 w-full items-center gap-2 rounded-full border border-white/[0.12] bg-white/[0.06] pl-1.5 pr-3 text-left transition-colors hover:bg-white/[0.1] active:scale-[0.98]"
+          >
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-gradient-to-br from-white/35 to-white/15 text-[12px] font-bold text-white ring-1 ring-white/15">
+              {accountInitial(user)}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-white">
+              {accountDisplayName(user)}
+            </span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => openAuth('signin')}
+              className="flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-white text-[14px] font-semibold text-black transition-colors hover:bg-white/90 active:scale-[0.98]"
+            >
+              <User className="h-[14px] w-[14px]" strokeWidth={2.4} />
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuth('signup')}
+              className="flex h-7 w-full items-center justify-center rounded-full text-[12.5px] font-medium text-white/55 transition-colors hover:text-white"
+            >
+              Create Account
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );

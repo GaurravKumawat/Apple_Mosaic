@@ -12,6 +12,7 @@ import { DownloadPromo } from './components/DownloadPromo';
 import { Toasts } from './components/Toasts';
 import { AddToPlaylistModal, CreatePlaylistModal } from './components/Modals';
 import { SettingsModal } from './components/SettingsModal';
+import { AuthModal } from './components/AuthModal';
 import { DesktopNowPlaying } from './components/DesktopNowPlaying';
 import { Home } from './pages/Home';
 import { New } from './pages/New';
@@ -33,6 +34,8 @@ import { usePlayerStore } from './store/player';
 import { useUIStore } from './store/ui';
 import { useDownloadsStore } from './store/downloads';
 import { useOfflineStore } from './store/offline';
+import { useAuthStore } from './store/auth';
+import { initLibrarySync } from './lib/librarySync';
 import { installImageCache } from './lib/imageCache';
 
 function NavigationBridge() {
@@ -60,11 +63,11 @@ function Shortcuts() {
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       const ui = useUIStore.getState();
-      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.nowPlayingOpen;
+      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.nowPlayingOpen || ui.authOpen;
 
       if (e.key === 'Escape') {
         // Overlays (menus, tray, settings, dialogs) close themselves first.
-        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen) return;
+        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen || ui.authOpen) return;
         if (ui.nowPlayingOpen) {
           ui.setNowPlayingOpen(false);
           return;
@@ -117,6 +120,8 @@ export default function App() {
   useEffect(() => {
     void useDownloadsStore.getState().hydrate();
     useOfflineStore.getState().init();
+    void useAuthStore.getState().hydrate();
+    initLibrarySync();
   }, []);
 
   // Persistently cache every artwork image as it loads.
@@ -168,6 +173,7 @@ export default function App() {
       <Toasts />
       <AddToPlaylistModal />
       <CreatePlaylistModal />
+      <AuthModal />
       <SettingsModal />
 
       <NavigationBridge />

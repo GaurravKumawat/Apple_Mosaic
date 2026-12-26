@@ -6,7 +6,7 @@ const LS_KEY = 'am-library-v1';
 const MAX_RECENT = 40;
 const MAX_LIKED = 800;
 
-interface Persisted {
+export interface LibrarySnapshot {
   likedSongs: Track[];
   playlists: UserPlaylist[];
   recent: Track[];
@@ -14,6 +14,8 @@ interface Persisted {
   /** Rich artwork cards for recent queries (keyed by lowercase query). */
   searchHighlights: Record<string, RecentSearchHighlight>;
 }
+
+type Persisted = LibrarySnapshot;
 
 function load(): Persisted {
   try {
@@ -60,6 +62,8 @@ interface LibraryState extends Persisted {
   addToPlaylist: (id: string, track: Track) => boolean;
   removeFromPlaylist: (id: string, trackId: string) => void;
   addManyToPlaylist: (id: string, tracks: Track[]) => number;
+  /** Replace the local library with a merged server snapshot (account sync). */
+  applySyncedLibrary: (snapshot: LibrarySnapshot) => void;
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
@@ -171,6 +175,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         p.id === id ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId), updatedAt: Date.now() } : p,
       ),
     }));
+    scheduleSave(get);
+  },
+
+  applySyncedLibrary: (snapshot) => {
+    set({
+      likedSongs: snapshot.likedSongs,
+      playlists: snapshot.playlists,
+      recent: snapshot.recent,
+      searchHistory: snapshot.searchHistory,
+      searchHighlights: snapshot.searchHighlights,
+    });
     scheduleSave(get);
   },
 }));

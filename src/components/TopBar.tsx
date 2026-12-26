@@ -7,6 +7,8 @@ import {
 import { BrandMark } from './Logo';
 import { SearchBox } from './SearchBox';
 import { useUIStore } from '../store/ui';
+import { useAuthStore } from '../store/auth';
+import { accountDisplayName, accountInitial } from '../lib/user';
 import { cn } from '../lib/format';
 
 function DrawerLink({
@@ -44,6 +46,8 @@ export function TopBar() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
+  const openAuth = useUIStore((s) => s.openAuth);
+  const user = useAuthStore((s) => s.user);
 
   useEffect(() => {
     const el = document.getElementById('main-scroll');
@@ -68,6 +72,11 @@ export function TopBar() {
   const close = () => setOpen(false);
   const signIn = () => {
     close();
+    openAuth('signin');
+  };
+  const createAccount = () => {
+    close();
+    openAuth('signup');
   };
   const openSettings = () => {
     close();
@@ -104,14 +113,25 @@ export function TopBar() {
           <BrandMark compact />
         </Link>
 
-        <button
-          type="button"
-          onClick={signIn}
-          className="flex h-7 items-center gap-1 rounded-full bg-white px-3 text-[13px] font-semibold text-black active:scale-95"
-        >
-          <User className="h-[12px] w-[12px]" strokeWidth={2.6} />
-          Sign In
-        </button>
+        {user ? (
+          <button
+            type="button"
+            aria-label="Account"
+            onClick={signIn}
+            className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-white/40 to-white/15 text-[11px] font-bold text-white ring-1 ring-white/25 active:scale-95"
+          >
+            {accountInitial(user)}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={signIn}
+            className="flex h-7 items-center gap-1 rounded-full bg-white px-3 text-[13px] font-semibold text-black active:scale-95"
+          >
+            <User className="h-[12px] w-[12px]" strokeWidth={2.6} />
+            Sign In
+          </button>
+        )}
       </header>
 
       {open &&
@@ -158,7 +178,7 @@ export function TopBar() {
                   </div>
                 </div>
 
-                <div className="shrink-0 space-y-2 border-t border-white/[0.08] p-4 pb-safe">
+                <div className="shrink-0 space-y-2 border-t border-white/[0.08] p-4 pb-[max(1rem,var(--safe-bottom))]">
                   <button
                     type="button"
                     onClick={openSettings}
@@ -167,14 +187,42 @@ export function TopBar() {
                     <Settings className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
                     Settings
                   </button>
-                  <button
-                    type="button"
-                    onClick={signIn}
-                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-full bg-white text-[14px] font-semibold text-black active:scale-[0.98]"
-                  >
-                    <User className="h-[15px] w-[15px]" strokeWidth={2.4} />
-                    Sign In
-                  </button>
+                  {user ? (
+                    <button
+                      type="button"
+                      aria-label="Account"
+                      onClick={signIn}
+                      className="flex h-10 w-full items-center gap-2.5 rounded-full border border-white/[0.12] bg-white/[0.07] pl-1.5 pr-3.5 text-left active:scale-[0.98]"
+                    >
+                      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-gradient-to-br from-white/35 to-white/15 text-[12px] font-bold text-white ring-1 ring-white/15">
+                        {accountInitial(user)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13.5px] font-semibold leading-tight text-white">
+                          {accountDisplayName(user)}
+                        </span>
+                        <span className="block truncate text-[11px] leading-tight text-white/45">{user.email}</span>
+                      </span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={signIn}
+                        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-full bg-white text-[14px] font-semibold text-black active:scale-[0.98]"
+                      >
+                        <User className="h-[15px] w-[15px]" strokeWidth={2.4} />
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        onClick={createAccount}
+                        className="flex h-8 w-full items-center justify-center rounded-full text-[13px] font-medium text-white/60 active:bg-white/[0.06]"
+                      >
+                        Create Account
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </aside>

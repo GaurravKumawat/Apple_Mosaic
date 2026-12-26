@@ -4,12 +4,13 @@ A production-quality Apple Music web clone: Apple Music-style dark interface wit
 
 Interface details:
 
-- **Sidebar**: just Home, New, Playlists and Library, plus **Settings** above **Sign In**. Liked Songs, Recently Played, Downloads and your playlists all live inside **Library**.
+- **Sidebar**: just Home, New, Playlists and Library, plus **Settings** and **Sign In / Create Account** (or your account chip when signed in). Liked Songs, Recently Played, Downloads and your playlists all live inside **Library**.
 - **Logos**: the Apple Music wordmark (`public/logo.png`) is tinted with CSS mask for the sidebar/mobile header, and the app icon (`public/Apple Music.png`) is used for the favicon, Apple touch icon and PWA manifest.
 - **Search menu**: typing in a search field opens an Apple Music-style dark dropdown — plain text suggestions followed by rich rows with square artwork, title and a “Song · Artist” / “Album · Artist” / “Artist · monthly audience” subtitle. `⌘`/`↑`/`↓`/`Enter` navigate it, and no “Search for …” footer or heading is shown.
 - **Search page**: *Recently Searched* (Clear + rich artwork cards remembering the top result of each query) and a coloured *Browse Categories* tile grid.
 - **Settings**: a frosted modal opened from the sidebar (desktop and mobile drawer) with **Appearance** (5 themes, 6 accent colours, Reduce motion, reset), **Content** (Clean Mode), **Offline & Storage** (site cache status, Cache/Refresh/Clear site cache, *Auto-cache the whole site*, artwork cache stats/clear, *Cache artwork as it loads*, downloaded music summary) and **About** (shortcuts).
 - **Clean Mode**: Settings → Content filters out `@handle` channels, fake covers, duplicates and random user playlists from search, suggestions and the YouTube Music playlists shown on Home / New / Playlists. Four modes: **Off**, **Light** (hide `@handle`/no-audience profiles, keep genuine smaller artists), **Medium (Recommended)** (50K+ monthly audience **or** subscribers) and **Heavy** (100K+). YouTube Music’s own editorial playlists always stay, and your Library/downloads are untouched. Artist cards, artist pages and suggestions show monthly audience/subscriber counts.
+- **Accounts & library sync**: **Sign In** and **Create Account** open an Apple Music-style account sheet (also from the mobile header / drawer). Accounts use **Supabase Auth** (email + password, hashed by Supabase and never sent to our own servers), and each user's library is stored in Supabase Postgres (`public.user_libraries`) protected by Row Level Security. Sessions use Supabase's refreshable bearer tokens and survive reloads. Signing in merges local + remote libraries (liked songs, playlists, recently played, search history and highlights) and syncs changes across every device signed in to that account; downloads stay on each device, and signed-out use still works entirely from localStorage.
 - **Artwork cache**: every cover image that loads is stored in the `am-images-v1` Cache Storage bucket (shared with the service worker's cache-first image handler), so artwork is downloaded once and then appears instantly — online or offline. Cached images that are already complete when React mounts are detected synchronously by `Artwork`, so they paint on the first frame instead of waiting behind a placeholder. Covers are trimmed to keep storage bounded.
 - **Clean feeds**: YouTube Music “Radio” stations are filtered out of the hero, mixes and topic sections, so no radio banner or racy collage art appears on Home / New / Playlists.
 - **Now Playing (mobile + PC)**: tapping the desktop player pill (or swiping the mobile now-playing pill up) opens the new Now Playing experience. On phones it's an iOS-style tray with a grabber: big artwork, title/favourite(★)/more(•••) row (no “Playing from” header, no download button, no volume slider), scrubber with time + **Dolby Atmos** badge, bold transport controls and a Lyrics / Audio / Queue toolbar. Swipe down (or drag the grabber) to dismiss with a springy tray animation. On PC the same structure opens as a landscape overlay: large artwork on the left, controls on the right; the toolbar swaps the right side between Now Playing, Lyrics, Audio and Queue.
@@ -38,7 +39,7 @@ npm start          # serves the production build on http://localhost:8787
 
 ## Deploy (Vercel frontend + serverless metadata + Docker backend)
 
-Vercel serves the static Vite build and the same-origin metadata API (`api/gateway.mjs`): editorial feeds, search/suggestions, detail pages, stream candidate resolution, lyrics, artwork and the image proxy. The Docker backend (Render in production) is kept for yt-dlp `.m4a` downloads, long-running bulk ZIP jobs and the `/api/audio` relay fallback. The repo includes `Dockerfile`, `docker-compose.yml` and `Caddyfile` for the backend.
+Vercel serves the static Vite build and the same-origin metadata API (`api/gateway.mjs`): editorial feeds, search/suggestions, detail pages, stream candidate resolution, lyrics, artwork and the image proxy. The Docker backend (Render in production) is kept for yt-dlp `.m4a` downloads, long-running bulk ZIP jobs and the `/api/audio` relay fallback. Accounts and library sync go straight from the browser to Supabase (Auth + Postgres), so sign-in and sync stay responsive even when Render is cold. The repo includes `Dockerfile`, `docker-compose.yml` and `Caddyfile` for the backend.
 
 ### 1. Deploy the backend (VPS with Docker Compose)
 
@@ -52,20 +53,59 @@ docker compose --profile https up -d --build
 ```
 
 - `https://BACKEND_DOMAIN/api/health` should return `{"ok":true,...}`. Caddy obtains and renews the HTTPS certificate automatically; ports 80 and 443 must be open.
-- Downloaded/tagged files are cached in the `am-cache` volume (`/app/.cache`), so rebuilds and restarts keep them.
+- Downloaded/tagged files are stored in the `am-cache` volume (`/app/.cache`): downloads/tagged audio in `/app/.cache/downloads` + `/app/.cache/tagged`, so rebuilds and restarts keep them.
 - For a local or plain-HTTP run, `docker compose up -d --build` exposes `http://localhost:8787`.
-- The same `Dockerfile` works on managed Docker hosts (Railway, Render, Fly.io): set `CORS_ORIGINS` to the Vercel URL, attach a persistent volume at `/app/.cache`, and use the HTTPS URL those platforms provide. A VPS is preferable for bulk ZIP downloads because it has no PaaS request timeout and no idle spin-down.
+- The same `Dockerfile` works on managed Docker hosts (Railway, Render, Fly.io): set `CORS_ORIGINS` to the Vercel URL, attach a persistent volume/disk at `/app/.cache` to keep cached downloads across deploys, and use the HTTPS URL those platforms provide. A VPS is preferable for bulk ZIP downloads because it has no PaaS request timeout and no idle spin-down.
 - The image bundles Linux `yt-dlp` and `ffmpeg`. Optional YouTube cookies can be mounted at `/app/bin/cookies.txt` (see the commented line in `docker-compose.yml`).
 - Datacenter IPs may be challenged by YouTube more often than a home connection; downloads fall back to the relay chain automatically, and cookies/residential IPs make direct yt-dlp downloads more reliable.
 - On hosts whose egress IP is blocked by YouTube (for example Render's free tier), the browser plays and downloads from the direct Invidious companion candidates using the listener's own connection, with `/api/audio` and `/api/download` as fallbacks. Search falls back to the public YouTube Music search page when the InnerTube search API is blocked. A VPS (or configured cookies) is still recommended when server-side yt-dlp and bulk ZIP downloads must work reliably from the host itself.
 
-### 2. Point Vercel at the backend
+### 2. Configure Supabase (accounts + library sync)
 
-In the Vercel project, open **Settings → Environment Variables** and add:
+Accounts and synced libraries live in Supabase, not on Render. In your Supabase project:
+
+1. **Authentication → Providers → Email**: keep **Email** enabled. Turn **Confirm email** off for instant sign-up (turn it on later with custom SMTP for verified email).
+2. **Authentication → URL Configuration**: set the **Site URL** to `https://apple-mosaic.vercel.app` and add redirect URLs `https://apple-mosaic.vercel.app/**`, `http://localhost:8787/**` and `http://localhost:5173/**`.
+3. **SQL Editor → New query**: run this once to create the synced-library table and Row Level Security policies:
+
+```sql
+create table if not exists public.user_libraries (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  library jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_libraries enable row level security;
+
+create policy "Users can read own library"
+  on public.user_libraries for select
+  using (auth.uid() = user_id);
+
+create policy "Users can insert own library"
+  on public.user_libraries for insert
+  with check (auth.uid() = user_id);
+
+create policy "Users can update own library"
+  on public.user_libraries for update
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create policy "Users can delete own library"
+  on public.user_libraries for delete
+  using (auth.uid() = user_id);
+```
+
+4. Copy the **Project URL** and **Publishable key** (or legacy `anon` key) from **Project Settings → API**. Never expose the `secret` / `service_role` key in a `VITE_*` variable.
+
+### 3. Point Vercel at the backend and Supabase
+
+In the Vercel project, open **Settings → Environment Variables** and add (for Production and Preview):
 
 - `VITE_API_BASE_URL` = `https://api.yourdomain.com` (no `/api` suffix; use `http://localhost:8787` only for local split testing)
+- `VITE_SUPABASE_URL` = `https://<project-ref>.supabase.co`
+- `VITE_SUPABASE_ANON_KEY` = your Supabase publishable/anon key
 
-Then redeploy the project. Vite bakes this value in at build time. Only downloads (`/api/download/:id`, `/api/download/bulk`) and the `/api/audio/:id` relay fallback use this origin; browsing, search, lyrics, artwork, images and `/api/stream` stay same-origin and are served by Vercel Functions. Leave `VITE_API_BASE_URL` unset for local `npm run dev` (Vite proxy) or combined `npm start`.
+Then redeploy the project. Vite bakes these values in at build time. Downloads (`/api/download/:id`, `/api/download/bulk`) and the `/api/audio/:id` relay fallback use `VITE_API_BASE_URL`; accounts (`/auth/v1/*`) and library sync (`/rest/v1/user_libraries`) go directly to `VITE_SUPABASE_URL`; browsing, search, lyrics, artwork, images and `/api/stream` stay same-origin and are served by Vercel Functions. For local development, put the two `VITE_SUPABASE_*` values in `.env` and leave `VITE_API_BASE_URL` unset (Vite proxy / same-origin Express).
 
 `vercel.json` rewrites `/api/:path*` to the single `api/gateway.mjs` function (configured for the `bom1` region, 30 s max duration) and app routes such as `/library` and `/search` to `index.html`, so deep links and reloads work while static assets (including `/sw.js`) are still served directly. Metadata responses are cached at Vercel's edge with `s-maxage` + `stale-while-revalidate`.
 
@@ -152,7 +192,7 @@ bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
 
 ## API quick reference
 
-In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below except `GET /api/download/:id`, `POST /api/download/bulk` and `GET /api/audio/:id`, which run on the Docker backend. The Express server exposes all routes for local development and combined hosting.
+In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below except `GET /api/download/:id`, `POST /api/download/bulk` and `GET /api/audio/:id`, which run on the Docker backend. Accounts and library sync are not on this API at all — the frontend calls Supabase Auth (`/auth/v1/*`) and PostgREST (`/rest/v1/user_libraries`) directly. The Express server exposes all `/api` routes for local development and combined hosting.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -173,8 +213,10 @@ In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below e
 ## Environment variables
 
 - `PORT` (default `8787`)
+- `VITE_SUPABASE_URL` — Supabase project URL (e.g. `https://<project-ref>.supabase.co`) used by the frontend for accounts and library sync.
+- `VITE_SUPABASE_ANON_KEY` — Supabase **publishable** key (or legacy `anon` public key). Public by design; access is enforced by Supabase Auth and Row Level Security. Never use the `secret` / `service_role` key here.
 - `VITE_API_BASE_URL` — frontend build-time Docker backend origin for split hosting (e.g. `https://api.yourdomain.com`, no `/api` suffix). Used for downloads, bulk ZIP downloads and the `/api/audio` relay fallback; metadata, search, lyrics, artwork, images and `/api/stream` are same-origin Vercel Functions. Empty means same-origin / Vite dev proxy.
-- `CORS_ORIGINS` — comma-separated list of frontend origins allowed to call the API (default `*`). Set to `https://apple-mosaic.vercel.app` in production, plus any preview URLs you use.
+- `CORS_ORIGINS` — comma-separated list of frontend origins allowed to call the API (default `*`). Set to `https://apple-mosaic.vercel.app` in production, plus any preview URLs you use. Needed when the Vercel frontend calls downloads/audio on the Docker backend.
 - `YTDLP_PATH` — custom yt-dlp executable
 - `YTDLP_COOKIES` — optional Netscape-format `cookies.txt` file for an authenticated (Premium) YouTube session. This unlocks genuine 256 kbps AAC (itag 141) downloads where YouTube offers them. Alternatively save the file as `bin/cookies.txt` or `cookies.txt` in the project root. Without cookies, YouTube anonymously serves at most ~130 kbps AAC (itag 140); nothing is ever transcoded/upscaled, audio is copied as-is (`-c:a copy`).
 - `DOWNLOAD_CACHE_DIR` — where downloaded `.m4a` files are cached

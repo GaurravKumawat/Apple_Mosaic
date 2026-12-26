@@ -67,6 +67,12 @@ interface UIState {
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
 
+  /** Account sheet (sign in / create account / profile). */
+  authOpen: boolean;
+  authMode: 'signin' | 'signup';
+  openAuth: (mode?: 'signin' | 'signup') => void;
+  closeAuth: () => void;
+
   hydrated: boolean;
   setHydrated: () => void;
 }
@@ -113,7 +119,12 @@ export const useUIStore = create<UIState>((set, get) => ({
   setCreatePlaylistOpen: (open) => set({ createPlaylistOpen: open }),
 
   settingsOpen: false,
-  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setSettingsOpen: (open) => set({ settingsOpen: open, ...(open ? { authOpen: false } : {}) }),
+
+  authOpen: false,
+  authMode: 'signin',
+  openAuth: (mode = 'signin') => set({ authOpen: true, authMode: mode, settingsOpen: false }),
+  closeAuth: () => set({ authOpen: false }),
 
   hydrated: false,
   setHydrated: () => set({ hydrated: true }),

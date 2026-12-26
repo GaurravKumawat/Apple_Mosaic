@@ -10,6 +10,7 @@
  * Browsing metadata, search, lyrics, artwork and stream resolution use the
  * same-origin `/api/*` routes (Vercel Functions in production, Express in dev);
  * only downloads and audio relay fallback need the Docker backend below.
+ * Accounts and library sync talk directly to Supabase (see `supabase.ts`).
  */
 function normalizeApiBase(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
