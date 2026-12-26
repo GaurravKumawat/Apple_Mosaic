@@ -64,7 +64,11 @@ function SearchLanding() {
   const history = useLibraryStore((s) => s.searchHistory);
   const highlights = useLibraryStore((s) => s.searchHighlights);
   const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
   const { data } = useAsync(() => api.playlists(), [cleanMode]);
+  const visibleHistory = hideVideos
+    ? history.filter((h) => highlights[h.toLowerCase()]?.mediaType !== 'video')
+    : history;
 
   return (
     <div className="page-enter px-4 pb-14 pt-4 sm:px-8 lg:pt-6">
@@ -84,7 +88,7 @@ function SearchLanding() {
         </section>
       )}
 
-      {history.length > 0 && (
+      {visibleHistory.length > 0 && (
         <section className="mt-9">
           <div className="mb-3 flex items-center justify-between gap-4">
             <h2 className="text-[22px] font-bold tracking-[-0.015em] text-white">Recently Searched</h2>
@@ -97,7 +101,7 @@ function SearchLanding() {
             </button>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {history.slice(0, 6).map((h) => (
+            {visibleHistory.slice(0, 6).map((h) => (
               <RecentSearchCard key={h} query={h} highlight={highlights[h.toLowerCase()]} />
             ))}
           </div>
@@ -111,9 +115,10 @@ export function Search() {
   const [params] = useSearchParams();
   const q = (params.get('q') || '').trim();
   const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
   const { data, loading, error, retry } = useAsync(
     (signal) => (q ? api.search(q, signal) : Promise.resolve(null)),
-    [q, cleanMode],
+    [q, cleanMode, hideVideos],
   );
 
   // Remember the top result so "Recently Searched" shows a rich artwork card.

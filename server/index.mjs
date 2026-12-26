@@ -11,7 +11,7 @@ import { findArtwork, getLyrics } from './media.mjs';
 import { getAudioFile, buildDownloadFilename } from './download.mjs';
 import { getProxiedImage } from './imgproxy.mjs';
 import { streamBulkZip } from './bulk.mjs';
-import { parseCleanMode } from './clean.mjs';
+import { parseCleanMode, parseHideVideos } from './clean.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -59,8 +59,10 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, uptime: process.uptime(), now: Date.now() });
 });
 
-app.get('/api/home', wrap(async (req, res) => res.json(await getHome(parseCleanMode(str(req.query.clean))))));
-app.get('/api/new', wrap(async (req, res) => res.json(await getNew(parseCleanMode(str(req.query.clean))))));
+const hideVideosOf = (req) => parseHideVideos(req.query.hideVideos);
+
+app.get('/api/home', wrap(async (req, res) => res.json(await getHome(parseCleanMode(str(req.query.clean)), hideVideosOf(req)))));
+app.get('/api/new', wrap(async (req, res) => res.json(await getNew(parseCleanMode(str(req.query.clean)), hideVideosOf(req)))));
 app.get('/api/playlists', wrap(async (req, res) => res.json(await getPlaylists(parseCleanMode(str(req.query.clean))))));
 
 app.get('/api/mood', wrap(async (req, res) => {
@@ -73,29 +75,29 @@ app.get('/api/search', wrap(async (req, res) => {
   const q = str(req.query.q);
   const type = str(req.query.type) || 'all';
   if (!q.trim()) return res.json({ query: '', top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] });
-  res.json(await search(q, type, parseCleanMode(str(req.query.clean))));
+  res.json(await search(q, type, parseCleanMode(str(req.query.clean)), hideVideosOf(req)));
 }));
 
 app.get('/api/suggest', wrap(async (req, res) => {
-  res.json(await suggestRich(str(req.query.q), parseCleanMode(str(req.query.clean))));
+  res.json(await suggestRich(str(req.query.q), parseCleanMode(str(req.query.clean)), hideVideosOf(req)));
 }));
 
 app.get('/api/album/:id', wrap(async (req, res) => {
   const id = str(req.params.id);
   if (!/^[\w-]+$/.test(id)) return res.status(400).json({ error: 'Invalid album id' });
-  res.json(await getAlbum(id));
+  res.json(await getAlbum(id, hideVideosOf(req)));
 }));
 
 app.get('/api/playlist/:id', wrap(async (req, res) => {
   const id = str(req.params.id);
   if (!/^[\w-]+$/.test(id)) return res.status(400).json({ error: 'Invalid playlist id' });
-  res.json(await getPlaylist(id));
+  res.json(await getPlaylist(id, hideVideosOf(req)));
 }));
 
 app.get('/api/artist/:id', wrap(async (req, res) => {
   const id = str(req.params.id);
   if (!/^[\w-]+$/.test(id)) return res.status(400).json({ error: 'Invalid artist id' });
-  res.json(await getArtist(id));
+  res.json(await getArtist(id, hideVideosOf(req)));
 }));
 
 app.get('/api/stream/:id', wrap(async (req, res) => {
@@ -108,7 +110,7 @@ app.get('/api/stream/:id', wrap(async (req, res) => {
 app.get('/api/autoplay/:id', wrap(async (req, res) => {
   const id = str(req.params.id);
   if (!/^[\w-]{6,20}$/.test(id)) return res.status(400).json({ error: 'Invalid video id' });
-  res.json({ tracks: await getAutoplay(id) });
+  res.json({ tracks: await getAutoplay(id, hideVideosOf(req)) });
 }));
 
 app.get('/api/audio/:id', wrap(relayAudio));

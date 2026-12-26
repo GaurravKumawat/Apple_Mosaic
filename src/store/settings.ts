@@ -53,6 +53,8 @@ interface Persisted {
   quality: AudioQuality;
   /** Filter out fake channels, covers and random playlists from YouTube Music results. */
   cleanMode: CleanMode;
+  /** Remove YouTube music videos from search, feeds, detail pages and autoplay. */
+  hideVideos: boolean;
 }
 
 const LS_KEY = 'am-settings-v1';
@@ -65,6 +67,7 @@ const DEFAULTS: Persisted = {
   reduceMotion: false,
   quality: 'high',
   cleanMode: 'off',
+  hideVideos: false,
 };
 
 function load(): Persisted {
@@ -80,6 +83,7 @@ function load(): Persisted {
       reduceMotion: typeof data.reduceMotion === 'boolean' ? data.reduceMotion : DEFAULTS.reduceMotion,
       quality: data.quality === 'standard' || data.quality === 'high' || data.quality === 'lossless' ? data.quality : DEFAULTS.quality,
       cleanMode: data.cleanMode === 'light' || data.cleanMode === 'medium' || data.cleanMode === 'heavy' ? data.cleanMode : DEFAULTS.cleanMode,
+      hideVideos: typeof data.hideVideos === 'boolean' ? data.hideVideos : DEFAULTS.hideVideos,
     };
   } catch {
     return { ...DEFAULTS };
@@ -109,6 +113,7 @@ interface SettingsState extends Persisted {
   setReduceMotion: (on: boolean) => void;
   setQuality: (quality: AudioQuality) => void;
   setCleanMode: (mode: CleanMode) => void;
+  setHideVideos: (on: boolean) => void;
   resetSettings: () => void;
 }
 
@@ -121,6 +126,7 @@ function pick(s: Persisted): Persisted {
     reduceMotion: s.reduceMotion,
     quality: s.quality,
     cleanMode: s.cleanMode,
+    hideVideos: s.hideVideos,
   };
 }
 
@@ -148,6 +154,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     setReduceMotion: (reduceMotion) => update({ reduceMotion }),
     setQuality: (quality) => update({ quality }),
     setCleanMode: (cleanMode) => update({ cleanMode }),
+    setHideVideos: (hideVideos) => update({ hideVideos }),
     resetSettings: () => update({ ...DEFAULTS }),
   };
 });

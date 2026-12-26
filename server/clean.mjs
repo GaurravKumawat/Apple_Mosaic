@@ -24,6 +24,25 @@ export function parseCleanMode(value) {
   return s === 'light' || s === 'medium' || s === 'heavy' ? s : 'off';
 }
 
+/** Parse the `hideVideos` content-filter query flag. */
+export function parseHideVideos(value) {
+  const s = String(value ?? '').trim().toLowerCase();
+  return s === '1' || s === 'true' || s === 'on' || s === 'yes';
+}
+
+/** True for playable items that YouTube Music identifies as music videos. */
+export function isVideoItem(item) {
+  if (!item || item.kind !== 'song') return false;
+  if (item.mediaType === 'video') return true;
+  const type = String(item.videoType || '').trim().toUpperCase();
+  return !!type && type !== 'ATV';
+}
+
+/** Remove music videos from a list while preserving all other cards/tracks. */
+export function withoutVideos(items) {
+  return (items || []).filter((item) => !isVideoItem(item));
+}
+
 function textOf(t) {
   if (!t) return '';
   if (typeof t === 'string') return t;

@@ -14,10 +14,12 @@ import { rgbCss } from '../lib/color';
 import { imgUrl } from '../lib/img';
 import { openMenu } from '../store/ui';
 import { usePlayerStore } from '../store/player';
+import { useSettingsStore } from '../store/settings';
 
 export function Artist() {
   const { id = '' } = useParams();
-  const { data, loading, error, retry } = useAsync(() => api.artist(id), [id]);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
+  const { data, loading, error, retry } = useAsync(() => api.artist(id), [id, hideVideos]);
   const query = useMemo(() => (data ? { kind: 'artist' as const, title: data.name } : null), [data]);
   const { src: artUrl } = useArtwork(query, imgUrl(data?.thumbnail), !!data);
   const palette = usePalette(artUrl, data?.name || '');

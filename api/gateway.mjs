@@ -16,7 +16,7 @@ import {
 import { getStream } from '../server/stream.mjs';
 import { findArtwork, getLyrics } from '../server/media.mjs';
 import { getProxiedImage } from '../server/imgproxy.mjs';
-import { parseCleanMode } from '../server/clean.mjs';
+import { parseCleanMode, parseHideVideos } from '../server/clean.mjs';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
@@ -63,16 +63,17 @@ async function route(req, res, url) {
 
   const q = str(url.searchParams.get('q'));
   const clean = parseCleanMode(url.searchParams.get('clean'));
+  const hideVideos = parseHideVideos(url.searchParams.get('hideVideos'));
   let m;
 
   if (pathname === '/health') {
     return sendJson(res, 200, { ok: true, uptime: process.uptime(), now: Date.now() }, CACHE.none);
   }
   if (pathname === '/home') {
-    return sendJson(res, 200, await getHome(clean), CACHE.feed);
+    return sendJson(res, 200, await getHome(clean, hideVideos), CACHE.feed);
   }
   if (pathname === '/new') {
-    return sendJson(res, 200, await getNew(clean), CACHE.feed);
+    return sendJson(res, 200, await getNew(clean, hideVideos), CACHE.feed);
   }
   if (pathname === '/playlists') {
     return sendJson(res, 200, await getPlaylists(clean), CACHE.feed);
@@ -87,10 +88,10 @@ async function route(req, res, url) {
     if (!q.trim()) {
       return sendJson(res, 200, { query: '', top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] }, CACHE.search);
     }
-    return sendJson(res, 200, await search(q, type, clean), CACHE.search);
+    return sendJson(res, 200, await search(q, type, clean, hideVideos), CACHE.search);
   }
   if (pathname === '/suggest') {
-    return sendJson(res, 200, await suggestRich(q, clean), CACHE.suggest);
+    return sendJson(res, 200, await suggestRich(q, clean, hideVideos), CACHE.suggest);
   }
   if (pathname === '/lyrics') {
     return sendJson(res, 200, await getLyrics({
@@ -130,17 +131,17 @@ async function route(req, res, url) {
   if ((m = pathname.match(/^\/album\/([^/]+)$/))) {
     const id = decodeId(m[1]);
     if (!/^[\w-]+$/.test(id)) return sendError(res, 400, 'Invalid album id');
-    return sendJson(res, 200, await getAlbum(id), CACHE.detail);
+    return sendJson(res, 200, await getAlbum(id, hideVideos), CACHE.detail);
   }
   if ((m = pathname.match(/^\/playlist\/([^/]+)$/))) {
     const id = decodeId(m[1]);
     if (!/^[\w-]+$/.test(id)) return sendError(res, 400, 'Invalid playlist id');
-    return sendJson(res, 200, await getPlaylist(id), CACHE.detail);
+    return sendJson(res, 200, await getPlaylist(id, hideVideos), CACHE.detail);
   }
   if ((m = pathname.match(/^\/artist\/([^/]+)$/))) {
     const id = decodeId(m[1]);
     if (!/^[\w-]+$/.test(id)) return sendError(res, 400, 'Invalid artist id');
-    return sendJson(res, 200, await getArtist(id), CACHE.detail);
+    return sendJson(res, 200, await getArtist(id, hideVideos), CACHE.detail);
   }
   if ((m = pathname.match(/^\/stream\/([^/]+)$/))) {
     const id = decodeId(m[1]);
@@ -150,7 +151,7 @@ async function route(req, res, url) {
   if ((m = pathname.match(/^\/autoplay\/([^/]+)$/))) {
     const id = decodeId(m[1]);
     if (!/^[\w-]{6,20}$/.test(id)) return sendError(res, 400, 'Invalid video id');
-    return sendJson(res, 200, { tracks: await getAutoplay(id) }, CACHE.detail);
+    return sendJson(res, 200, { tracks: await getAutoplay(id, hideVideos) }, CACHE.detail);
   }
 
   return sendError(res, 404, 'Not found');

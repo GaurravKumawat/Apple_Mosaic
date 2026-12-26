@@ -14,11 +14,13 @@ import { imgUrl } from '../lib/img';
 import { openMenu, useUIStore } from '../store/ui';
 import { usePlayerStore } from '../store/player';
 import { useLibraryStore } from '../store/library';
+import { useSettingsStore } from '../store/settings';
 import { navigateTo } from '../lib/nav';
 
 export function Playlist() {
   const { id = '' } = useParams();
-  const { data, loading, error, retry } = useAsync(() => api.playlist(id), [id]);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
+  const { data, loading, error, retry } = useAsync(() => api.playlist(id), [id, hideVideos]);
   const palette = usePalette(imgUrl(data?.thumbnail), data?.title || '');
   const [r, g, b] = palette.base;
   const togglePanel = useUIStore((s) => s.togglePanel);

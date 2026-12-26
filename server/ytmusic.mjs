@@ -10,7 +10,8 @@
  */
 import { TTLCache, fetchWithTimeout } from './cache.mjs';
 import {
-  createCleanService, filterEditorialPlaylists, isEditorialPlaylist, parseCleanMode, parseHeaderMetrics,
+  createCleanService, filterEditorialPlaylists, isEditorialPlaylist, isVideoItem, parseCleanMode, parseHeaderMetrics,
+  withoutVideos,
 } from './clean.mjs';
 
 const YT_BASE = 'https://music.youtube.com/youtubei/v1';
@@ -729,14 +730,15 @@ function parseSearchResults(raw, type) {
   return { items };
 }
 
-export async function search(query, type = 'all', clean = 'off') {
+export async function search(query, type = 'all', clean = 'off', hideVideos = false) {
   const q = String(query || '').trim();
   if (!q) return { query: q, top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
   const mode = parseCleanMode(clean);
-  const resultKey = `search:result:${type}:${q.toLowerCase()}:${mode}`;
+  const hide = !!hideVideos;
+  const resultKey = `search:result:${type}:${q.toLowerCase()}:${mode}:${hide ? 'novideo' : 'all'}`;
   const cachedResult = cache.get(resultKey);
   if (cachedResult) return cachedResult;
-  const types = ['songs', 'albums', 'artists', 'playlists', 'videos'];
+  const types = hide ? ['songs', 'albums', 'artists', 'playlists'] : ['songs', 'albums', 'artists', 'playlists', 'videos'];
   const [allRaw, ...raws] = await Promise.all([
     searchRaw(q, 'all').catch(() => null),
     ...types.map((t) => searchRaw(q, t).catch(() => null)),
@@ -752,17 +754,19 @@ export async function search(query, type = 'all', clean = 'off') {
           .map((it) => (t === 'videos' && it.kind === 'song' ? { ...it, mediaType: 'video' } : it))
       : [];
   });
-  const pick = (list, kind) => list.filter((it) => it.kind === kind);
+  const pick = (list, kind) => (list || []).filter((it) => it.kind === kind);
   // Filtered song results carry duration + album, so prefer them over the mixed tab.
   const rawSongs = dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id);
-  const songs = rawSongs.filter((t) => t.mediaType !== 'video').slice(0, 20);
-  const videos = dedupeBy(
-    [
-      ...pick(byType.videos, 'song'),
-      ...rawSongs.filter((t) => t.mediaType === 'video'),
-    ],
-    (t) => t.id,
-  ).slice(0, 16);
+  const songs = withoutVideos(rawSongs).slice(0, 20);
+  const videos = hide
+    ? []
+    : dedupeBy(
+        [
+          ...pick(byType.videos, 'song'),
+          ...rawSongs.filter((t) => t.mediaType === 'video'),
+        ],
+        (t) => t.id,
+      ).slice(0, 16);
   const albums = dedupeBy([...pick(byType.albums, 'album'), ...parsedAll.albums], (t) => t.id).slice(0, 16);
   const artists = dedupeBy([...pick(byType.artists, 'artist'), ...parsedAll.artists], (t) => t.id).slice(0, 12);
   const rawPlaylists = dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id);
@@ -773,7 +777,11 @@ export async function search(query, type = 'all', clean = 'off') {
       ? rawPlaylists
       : [...rawPlaylists.filter(isEditorialPlaylist), ...rawPlaylists.filter((p) => !isEditorialPlaylist(p))]
   ).slice(0, 16);
-  const top = parsedAll.top || songs[0] || videos[0] || albums[0] || artists[0] || playlists[0] || null;
+  let top = hide
+    ? isVideoItem(parsedAll.top)
+      ? songs[0] || albums[0] || artists[0] || playlists[0] || null
+      : parsedAll.top
+    : parsedAll.top || songs[0] || videos[0] || albums[0] || artists[0] || playlists[0] || null;
   let result = { query: q, top, songs, videos, albums, artists, playlists };
   if (mode !== 'off') {
     try {
@@ -781,6 +789,13 @@ export async function search(query, type = 'all', clean = 'off') {
     } catch (err) {
       console.warn(`[clean] search filter failed: ${err?.message || err}`);
     }
+  }
+  if (hide) {
+    const audioSongs = withoutVideos(result.songs);
+    top = isVideoItem(result.top)
+      ? audioSongs[0] || result.albums[0] || result.artists[0] || result.playlists[0] || null
+      : result.top;
+    result = { ...result, top, songs: audioSongs, videos: [] };
   }
   cache.set(resultKey, result, TTL.search);
   return result;
@@ -790,11 +805,12 @@ export async function search(query, type = 'all', clean = 'off') {
  * Rich Apple Music-style search suggestions: plain text suggestions plus
  * entity rows (songs, albums, artists, playlists) with artwork for the dropdown.
  */
-export async function suggestRich(input, clean = 'off') {
+export async function suggestRich(input, clean = 'off', hideVideos = false) {
   const q = String(input || '').trim();
   if (!q) return { suggestions: [], items: [] };
   const mode = parseCleanMode(clean);
-  const key = `suggest:rich:${q.toLowerCase()}:${mode}`;
+  const hide = !!hideVideos;
+  const key = `suggest:rich:${q.toLowerCase()}:${mode}:${hide ? 'novideo' : 'all'}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const [texts, raw] = await Promise.all([
@@ -803,9 +819,9 @@ export async function suggestRich(input, clean = 'off') {
   ]);
   const parsed = raw ? parseSearchResults(raw, 'all') : { top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
   let songs = (parsed.songs || [])
-    .filter((s) => s && s.kind === 'song' && s.id)
+    .filter((s) => s && s.kind === 'song' && s.id && (!hide || !isVideoItem(s)))
     // Keep audio songs ahead of videos, but include both with clear labels.
-    .sort((a, b) => Number(a.mediaType === 'video') - Number(b.mediaType === 'video'));
+    .sort((a, b) => Number(isVideoItem(a)) - Number(isVideoItem(b)));
   let albums = (parsed.albums || []).filter((a) => a && a.kind === 'album' && a.id);
   let artists = (parsed.artists || []).filter((a) => a && a.kind === 'artist' && a.id);
   let playlists = (parsed.playlists || []).filter((p) => p && p.kind === 'playlist' && p.id && !isRadioPlaylist(p));
@@ -823,6 +839,7 @@ export async function suggestRich(input, clean = 'off') {
       console.warn(`[clean] suggest filter failed: ${err?.message || err}`);
     }
   }
+  if (hide) songs = withoutVideos(songs);
   // Mirror Apple Music: song rows first, then a few albums / artists / playlists.
   const items = dedupeBy(
     [...songs.slice(0, 5), ...albums.slice(0, 2), ...artists.slice(0, 2), ...playlists.slice(0, 1)],
@@ -1092,9 +1109,46 @@ function cleanTopicForMode(t) {
   };
 }
 
-export async function getHome(clean = 'off') {
+function stripVideoSections(sections) {
+  if (!Array.isArray(sections)) return sections;
+  return sections
+    .map((s) => {
+      if (!s || !Array.isArray(s.items)) return s;
+      const items = withoutVideos(s.items);
+      return items.length === s.items.length ? s : { ...s, items };
+    })
+    .filter((s) => s && (!Array.isArray(s.items) || s.items.length > 0));
+}
+
+function stripVideoDetail(data) {
+  if (!data) return data;
+  const tracks = withoutVideos(data.tracks);
+  const related = stripVideoSections(data.related || []);
+  return {
+    ...data,
+    tracks,
+    ...(data.kind === 'album'
+      ? { totalSeconds: tracks.reduce((a, t) => a + (t.duration || 0), 0) }
+      : data.kind === 'playlist'
+        ? { trackCount: tracks.length }
+        : {}),
+    related,
+  };
+}
+
+function stripVideoArtist(data) {
+  if (!data) return data;
+  return {
+    ...data,
+    topSongs: withoutVideos(data.topSongs),
+    sections: stripVideoSections(data.sections || []),
+  };
+}
+
+export async function getHome(clean = 'off', hideVideos = false) {
   const mode = parseCleanMode(clean);
-  const key = mode === 'off' ? 'feed:home' : `feed:home:${mode}`;
+  const hide = !!hideVideos;
+  const key = `feed:home:${mode}:${hide ? 'novideo' : 'all'}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const f = await loadFeeds();
@@ -1122,12 +1176,12 @@ export async function getHome(clean = 'off') {
     const items = dedupeBy([...t.playlists.slice(0, 6), ...t.albums.slice(0, 6)], (x) => x.id).slice(0, 10);
     if (items.length >= 3) push({ title: t.title, subtitle: t.subtitle, layout: 'cards', items });
   }
-  push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 20) });
+  if (!hide) push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 20) });
 
-  let visibleSections = sections;
+  let visibleSections = hide ? stripVideoSections(sections) : sections;
   if (mode !== 'off') {
     const filtered = await Promise.all(
-      sections.map(async (s) => {
+      visibleSections.map(async (s) => {
         if (s.layout === 'moods') return s;
         const items = await cleanService.filterItems(s.items, mode);
         return items.length ? { ...s, items } : null;
@@ -1141,9 +1195,10 @@ export async function getHome(clean = 'off') {
   return data;
 }
 
-export async function getNew(clean = 'off') {
+export async function getNew(clean = 'off', hideVideos = false) {
   const mode = parseCleanMode(clean);
-  const key = mode === 'off' ? 'feed:new' : `feed:new:${mode}`;
+  const hide = !!hideVideos;
+  const key = `feed:new:${mode}:${hide ? 'novideo' : 'all'}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const f = await loadFeeds();
@@ -1166,6 +1221,7 @@ export async function getNew(clean = 'off') {
       cleanService.filterItems(newThisWeek, mode),
     ]);
   }
+  if (hide) bestNewSongs = withoutVideos(bestNewSongs);
   const hero = heroCards.map((c, i) => {
     const base = heroFromCard(c, i);
     if (c.kind === 'playlist' && newMusic && c.id === newMusic.playlists[0]?.id) {
@@ -1175,8 +1231,9 @@ export async function getNew(clean = 'off') {
   });
   const freshMixes = (mode === 'off' ? f.mixes : f.mixes.filter(isEditorialPlaylist)).slice(0, 18);
   let sections = [];
-  if (f.videos.length) sections.push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 16) });
+  if (!hide && f.videos.length) sections.push({ title: 'New music videos', layout: 'cards', items: f.videos.slice(0, 16) });
   if (f.topArtists.length) sections.push({ title: 'Artists to watch', layout: 'circle', items: f.topArtists.slice(0, 16) });
+  if (hide) sections = stripVideoSections(sections);
   if (mode !== 'off') {
     const filteredSections = await Promise.all(
       sections.map(async (s) => {
@@ -1247,10 +1304,10 @@ function descriptionOf(header) {
   return d ? textOf(d).trim() : '';
 }
 
-export async function getAlbum(browseId) {
+export async function getAlbum(browseId, hideVideos = false) {
   const key = `album:${browseId}`;
   const cached = cache.get(key);
-  if (cached) return cached;
+  if (cached) return hideVideos ? stripVideoDetail(cached) : cached;
   const raw = await innertube('browse', { browseId });
   const header = headerOf(raw);
   if (!header) throw Object.assign(new Error('Album not found'), { status: 404 });
@@ -1298,15 +1355,15 @@ export async function getAlbum(browseId) {
     related,
   };
   cache.set(key, data, TTL.detail);
-  return data;
+  return hideVideos ? stripVideoDetail(data) : data;
 }
 
-export async function getPlaylist(browseIdRaw) {
+export async function getPlaylist(browseIdRaw, hideVideos = false) {
   let browseId = String(browseIdRaw || '');
   if (browseId.startsWith('PL')) browseId = 'VL' + browseId;
   const key = `playlist:${browseId}`;
   const cached = cache.get(key);
-  if (cached) return cached;
+  if (cached) return hideVideos ? stripVideoDetail(cached) : cached;
   const raw = await innertube('browse', { browseId });
   const header = headerOf(raw);
   const { secondary } = detailParts(raw);
@@ -1358,19 +1415,19 @@ export async function getPlaylist(browseIdRaw) {
     related,
   };
   cache.set(key, data, TTL.detail);
-  return data;
+  return hideVideos ? stripVideoDetail(data) : data;
 }
 
 /**
  * Endless "Autoplay / Continue Playing" radio for a seed video id (YouTube
  * Music's RDAMVM mix). Returns similar songs excluding the seed itself.
  */
-export async function getAutoplay(videoId) {
+export async function getAutoplay(videoId, hideVideos = false) {
   const id = String(videoId || '');
   if (!/^[\w-]{6,20}$/.test(id)) return [];
   const key = `autoplay:${id}`;
   const cached = cache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return hideVideos ? withoutVideos(cached) : cached;
   try {
     const raw = await innertube('next', { videoId: id, playlistId: `RDAMVM${id}` }, 15000);
     const panel =
@@ -1417,17 +1474,17 @@ export async function getAutoplay(videoId) {
       if (tracks.length >= 25) break;
     }
     cache.set(key, tracks, TTL.detail);
-    return tracks;
+    return hideVideos ? withoutVideos(tracks) : tracks;
   } catch {
     cache.set(key, [], 60_000);
     return [];
   }
 }
 
-export async function getArtist(channelId) {
+export async function getArtist(channelId, hideVideos = false) {
   const key = `artist:${channelId}`;
   const cached = cache.get(key);
-  if (cached) return cached;
+  if (cached) return hideVideos ? stripVideoArtist(cached) : cached;
   const raw = await innertube('browse', { browseId: channelId });
   const headerWrap = raw?.header || {};
   const headerKey = Object.keys(headerWrap)[0] || '';
@@ -1464,7 +1521,7 @@ export async function getArtist(channelId) {
     sections,
   };
   cache.set(key, data, TTL.detail);
-  return data;
+  return hideVideos ? stripVideoArtist(data) : data;
 }
 
 export function clearMusicCache() {

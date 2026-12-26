@@ -12,7 +12,8 @@ import { PageSkeleton, ErrorState } from '../components/Skeleton';
 
 export function New() {
   const cleanMode = useSettingsStore((s) => s.cleanMode);
-  const { data, loading, error, retry } = useAsync(() => api.newReleases(), [cleanMode]);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
+  const { data, loading, error, retry } = useAsync(() => api.newReleases(), [cleanMode, hideVideos]);
 
   if (loading) return <PageSkeleton />;
   if (error || !data) return <ErrorState message={error || 'Unable to load New'} onRetry={retry} />;

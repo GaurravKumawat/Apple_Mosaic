@@ -39,27 +39,30 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
 
 const enc = encodeURIComponent;
 
-/** Append the persisted Clean Mode to metadata requests so the server can filter. */
-function cleanQuery(separator: '?' | '&' = '?'): string {
-  const mode = useSettingsStore.getState().cleanMode;
-  return mode && mode !== 'off' ? `${separator}clean=${mode}` : '';
+/** Append persisted content filters (Clean Mode + Remove videos) to metadata requests. */
+function contentQuery(separator: '?' | '&' = '?'): string {
+  const { cleanMode, hideVideos } = useSettingsStore.getState();
+  const params: string[] = [];
+  if (cleanMode && cleanMode !== 'off') params.push(`clean=${cleanMode}`);
+  if (hideVideos) params.push('hideVideos=1');
+  return params.length ? `${separator}${params.join('&')}` : '';
 }
 
 export const api = {
-  home: () => apiGet<HomeData>(`/home${cleanQuery()}`),
-  newReleases: () => apiGet<NewData>(`/new${cleanQuery()}`),
-  playlists: () => apiGet<PlaylistsData>(`/playlists${cleanQuery()}`),
+  home: () => apiGet<HomeData>(`/home${contentQuery()}`),
+  newReleases: () => apiGet<NewData>(`/new${contentQuery()}`),
+  playlists: () => apiGet<PlaylistsData>(`/playlists${contentQuery()}`),
   mood: (params: string, name: string) =>
-    apiGet<MoodData>(`/mood?params=${enc(params)}&name=${enc(name)}${cleanQuery('&')}`),
+    apiGet<MoodData>(`/mood?params=${enc(params)}&name=${enc(name)}${contentQuery('&')}`),
   search: (q: string, signal?: AbortSignal) =>
-    apiGet<SearchResults>(`/search?q=${enc(q)}${cleanQuery('&')}`, signal),
+    apiGet<SearchResults>(`/search?q=${enc(q)}${contentQuery('&')}`, signal),
   suggest: (q: string, signal?: AbortSignal) =>
-    apiGet<SuggestResponse>(`/suggest?q=${enc(q)}${cleanQuery('&')}`, signal),
-  album: (id: string) => apiGet<AlbumDetail>(`/album/${enc(id)}`),
-  playlist: (id: string) => apiGet<PlaylistDetail>(`/playlist/${enc(id)}`),
-  artist: (id: string) => apiGet<ArtistDetail>(`/artist/${enc(id)}`),
+    apiGet<SuggestResponse>(`/suggest?q=${enc(q)}${contentQuery('&')}`, signal),
+  album: (id: string) => apiGet<AlbumDetail>(`/album/${enc(id)}${contentQuery()}`),
+  playlist: (id: string) => apiGet<PlaylistDetail>(`/playlist/${enc(id)}${contentQuery()}`),
+  artist: (id: string) => apiGet<ArtistDetail>(`/artist/${enc(id)}${contentQuery()}`),
   autoplay: async (id: string): Promise<Track[]> => {
-    const res = await apiGet<{ tracks: Track[] }>(`/autoplay/${enc(id)}`);
+    const res = await apiGet<{ tracks: Track[] }>(`/autoplay/${enc(id)}${contentQuery()}`);
     return Array.isArray(res?.tracks) ? res.tracks : [];
   },
   lyrics: (p: { title: string; artist: string; album?: string; duration?: number; id?: string }) =>

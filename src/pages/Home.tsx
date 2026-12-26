@@ -7,7 +7,8 @@ import { PageSkeleton, ErrorState } from '../components/Skeleton';
 
 export function Home() {
   const cleanMode = useSettingsStore((s) => s.cleanMode);
-  const { data, loading, error, retry } = useAsync((signal) => api.home(), [cleanMode]);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
+  const { data, loading, error, retry } = useAsync((signal) => api.home(), [cleanMode, hideVideos]);
 
   if (loading) return <PageSkeleton />;
   if (error || !data) return <ErrorState message={error || 'Unable to load Home'} onRetry={retry} />;

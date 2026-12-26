@@ -216,13 +216,15 @@ const CLEAN_OPTIONS: {
 function ContentTab() {
   const cleanMode = useSettingsStore((s) => s.cleanMode);
   const setCleanMode = useSettingsStore((s) => s.setCleanMode);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
+  const setHideVideos = useSettingsStore((s) => s.setHideVideos);
   const active = CLEAN_OPTIONS.find((o) => o.id === cleanMode) || CLEAN_OPTIONS[0];
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <div>
         <h2 className="text-[18px] font-bold tracking-[-0.015em] text-white sm:text-[20px]">Content</h2>
-        <p className="mt-0.5 text-[12.5px] text-secondary sm:text-[13px]">Clean up YouTube Music results and keep only real artists and official playlists.</p>
+        <p className="mt-0.5 text-[12.5px] text-secondary sm:text-[13px]">Clean up YouTube Music results, keep real artists and choose whether music videos appear.</p>
       </div>
 
       <SectionCard title="Clean Mode">
@@ -274,6 +276,31 @@ function ContentTab() {
           <ShieldCheck className="mt-[1px] h-[14px] w-[14px] shrink-0 text-emerald-300/90" />
           <span>
             Currently active: <span className="font-medium text-white/85">{active.name}</span> — {active.description}
+          </span>
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Music videos">
+        <Toggle
+          checked={hideVideos}
+          onChange={setHideVideos}
+          label="Remove videos"
+          description="Hide music videos from search, suggestions, Home, New, artist pages, playlist tracks and autoplay. Your library and downloads are untouched."
+        />
+        <div className="mt-1 flex items-start gap-2 rounded-[10px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-[12px] leading-relaxed text-white/55">
+          <ShieldCheck className="mt-[1px] h-[14px] w-[14px] shrink-0 text-emerald-300/90" />
+          <span>
+            {hideVideos ? (
+              <>Videos are removed from browsing and search. Your library, downloads and audio playback are untouched.</>
+            ) : (
+              <>
+                Music videos appear in their own Videos section and carry a{' '}
+                <span className="rounded-[3px] bg-white/15 px-1 py-[2px] text-[10px] font-semibold uppercase leading-none tracking-[0.04em] text-white/75">
+                  Video
+                </span>{' '}
+                badge.
+              </>
+            )}
           </span>
         </div>
       </SectionCard>

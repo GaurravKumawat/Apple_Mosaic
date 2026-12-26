@@ -90,6 +90,7 @@ export function SearchBox({
 }: SearchBoxProps) {
   const navigate = useNavigate();
   const cleanMode = useSettingsStore((s) => s.cleanMode);
+  const hideVideos = useSettingsStore((s) => s.hideVideos);
   const [value, setValue] = useState(initialValue);
   const [focused, setFocused] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -138,7 +139,7 @@ export function SearchBox({
       window.clearTimeout(t);
       ctrl.abort();
     };
-  }, [value, cleanMode]);
+  }, [value, cleanMode, hideVideos]);
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
