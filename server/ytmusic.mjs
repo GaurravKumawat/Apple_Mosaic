@@ -11,7 +11,7 @@
 import { TTLCache, fetchWithTimeout } from './cache.mjs';
 import {
   createCleanService, filterEditorialPlaylists, isEditorialPlaylist, isVideoItem, parseCleanMode, parseHeaderMetrics,
-  withoutVideos,
+  parseViewCount, withoutVideos,
 } from './clean.mjs';
 
 const YT_BASE = 'https://music.youtube.com/youtubei/v1';
@@ -139,7 +139,7 @@ function parseDuration(text) {
 }
 
 const isYear = (s) => /^(19|20)\d{2}$/.test(s);
-const isPlays = (s) => /(plays|views|subscribers|likes|songs?|minutes?|hours?)$/i.test(s) && /^[\d.,]+[KMB]?\s/i.test(s);
+const isPlays = (s) => /(plays?|views?|subscribers?|likes?|songs?|minutes?|hours?)$/i.test(s) && /^[\d.,]+[KMB]?\s/i.test(s);
 
 function isExplicit(r) {
   try {
@@ -202,6 +202,19 @@ function mediaFields(videoType, labelWord = '') {
     mediaType: isVideo ? 'video' : 'song',
     ...(type ? { videoType: type.replace(/^MUSIC_VIDEO_TYPE_/, '') } : {}),
   };
+}
+
+/**
+ * Normalised view/play count hidden on the Track. YouTube Music exposes this
+ * as "9.2B views" for videos and "11B plays" for audio tracks, in different
+ * columns depending on the shelf type, so scan each candidate text.
+ */
+function viewFieldsFrom(...texts) {
+  for (const text of texts) {
+    const parsed = parseViewCount(text);
+    if (parsed) return { plays: parsed.text, viewCount: parsed.count };
+  }
+  return {};
 }
 
 function kindFromWord(word) {
@@ -321,7 +334,7 @@ function parseListItem(r, ctx = {}) {
       duration,
       thumbnail,
       explicit,
-      plays: textOf(flex[2]?.text) || undefined,
+      ...viewFieldsFrom(textOf(flex[2]?.text), col1, fixed.join(' • ')),
     };
   }
 
@@ -407,6 +420,7 @@ function parseTwoRow(r, ctx = {}) {
       duration: 0,
       thumbnail,
       explicit,
+      ...viewFieldsFrom(sub),
     };
   }
   if (kind === 'album') {
@@ -474,6 +488,7 @@ function parseCardShelf(cs) {
       duration: 0,
       thumbnail,
       explicit,
+      ...viewFieldsFrom(sub),
     };
   }
   if (kind === 'album') {

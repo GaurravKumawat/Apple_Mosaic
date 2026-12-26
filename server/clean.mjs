@@ -9,11 +9,17 @@
  *            genuine smaller artists and YouTube Music's playlists
  *   medium - require >= 50K monthly audience OR subscribers
  *   heavy  - require >= 100K monthly audience OR subscribers
+ *
+ * When a track's play/view count is available from YouTube Music, it is also
+ * used as a hidden quality signal (1K+ Light, 50K+ Medium, 100K+ Heavy) so
+ * near-zero-play covers and spam uploads are dropped even if the artist passes
+ * the audience check.
  */
 import { TTLCache, mapLimit } from './cache.mjs';
 
 export const CLEAN_MODES = ['off', 'light', 'medium', 'heavy'];
 export const CLEAN_THRESHOLDS = { light: 0, medium: 50_000, heavy: 100_000 };
+export const CLEAN_VIEW_THRESHOLDS = { light: 1_000, medium: 50_000, heavy: 100_000 };
 // User/label channels (not artist profiles) need to look established to keep
 // their playlists in Light mode; this keeps official labels while dropping
 // random personal playlists.
@@ -22,6 +28,25 @@ const LIGHT_CHANNEL_MIN = 100_000;
 export function parseCleanMode(value) {
   const s = String(value || '').trim().toLowerCase();
   return s === 'light' || s === 'medium' || s === 'heavy' ? s : 'off';
+}
+
+/** Parse "11B plays" / "9.2M views" style text into `{ count, text }`. */
+export function parseViewCount(input) {
+  const s = String(input || '');
+  const m = /(\d[\d.,]*\s*[KMB]?)\s+(views?|plays?)\b/i.exec(s);
+  if (!m) return null;
+  const count = parseOneCount(m[1].replace(/\s+/g, ''));
+  if (!Number.isFinite(count) || count < 0) return null;
+  return { count, text: m[0].replace(/\s+/g, ' ').trim() };
+}
+
+/** Hidden view/play gate for tracks. Unknown counts are kept untouched. */
+export function trackPassesViews(item, modeRaw) {
+  const mode = parseCleanMode(modeRaw);
+  if (mode === 'off') return true;
+  const count = Number(item?.viewCount);
+  if (item?.viewCount == null || !Number.isFinite(count)) return true;
+  return count >= CLEAN_VIEW_THRESHOLDS[mode];
 }
 
 /** Parse the `hideVideos` content-filter query flag. */
@@ -215,6 +240,7 @@ export function createCleanService({ browse }) {
     if (!items?.length) return [];
     const metricsMap = await loadMetrics(items.map((it) => it?.artists?.[0]?.id));
     return items.filter((it) => {
+      if (!trackPassesViews(it, mode)) return false;
       const id = it?.artists?.[0]?.id;
       if (!id) return false;
       return artistPassesMetrics(metricsMap.get(id), mode);

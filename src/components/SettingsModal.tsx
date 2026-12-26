@@ -195,7 +195,7 @@ const CLEAN_OPTIONS: {
   {
     id: 'light',
     name: 'Light',
-    description: 'Hide @handle channels and profiles with no audience data.',
+    description: 'Hide @handle channels, no-audience profiles and near-zero-play tracks.',
     detail: 'Keeps genuine smaller artists and YouTube Music’s own playlists; hides random user playlists.',
   },
   {
@@ -203,13 +203,13 @@ const CLEAN_OPTIONS: {
     name: 'Medium',
     recommended: true,
     description: 'Only artists with 50K+ monthly audience or subscribers.',
-    detail: 'Removes random covers, duplicate channels and user playlists. YouTube Music playlists stay.',
+    detail: 'Removes random covers, low-play tracks, duplicate channels and user playlists. YouTube Music playlists stay.',
   },
   {
     id: 'heavy',
     name: 'Heavy',
     description: 'Only artists with 100K+ monthly audience or subscribers.',
-    detail: 'Strictest filter — keeps established, well-known artists and official playlists.',
+    detail: 'Strictest filter — keeps established, well-known artists, popular tracks and official playlists.',
   },
 ];
 
@@ -229,7 +229,7 @@ function ContentTab() {
 
       <SectionCard title="Clean Mode">
         <p className="mt-1 text-[12.5px] leading-relaxed text-secondary sm:text-[13px]">
-          Clean Mode hides YouTube user channels, fake covers, duplicate uploads and random user playlists. Search, suggestions and playlists across Home, New and Playlists are filtered; YouTube Music’s own playlists stay. Your library and downloads are untouched.
+          Clean Mode hides YouTube user channels, fake covers, duplicate uploads and random user playlists. Search, suggestions and playlists across Home, New and Playlists are filtered; YouTube Music’s own playlists stay. When YouTube Music provides a play or view count, tracks under 1K (Light), 50K (Medium) or 100K (Heavy) are hidden too. Your library and downloads are untouched.
         </p>
         <div role="radiogroup" aria-label="Clean Mode" className="mt-3 grid gap-2.5 sm:mt-3.5 sm:grid-cols-2">
           {CLEAN_OPTIONS.map((opt) => {

@@ -16,7 +16,10 @@ export interface Track {
   duration: number;
   thumbnail: string;
   explicit?: boolean;
+  /** YouTube Music display text, e.g. "9.2B views" or "11B plays". */
   plays?: string;
+  /** Normalised hidden play/view count used for Clean Mode quality filtering. */
+  viewCount?: number;
 }
 
 export interface AlbumCard {
