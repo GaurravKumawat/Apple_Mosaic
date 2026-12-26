@@ -91,6 +91,14 @@ export function trackKey(track: Track): string {
   return track.id;
 }
 
+export function isVideoTrack(track: Pick<Track, 'mediaType'> | null | undefined): boolean {
+  return track?.mediaType === 'video';
+}
+
+export function trackMediaLabel(track: Pick<Track, 'mediaType'> | null | undefined): 'Song' | 'Video' {
+  return isVideoTrack(track) ? 'Video' : 'Song';
+}
+
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }

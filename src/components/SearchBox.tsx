@@ -6,7 +6,7 @@ import { useLibraryStore } from '../store/library';
 import { usePlayerStore } from '../store/player';
 import { useSettingsStore } from '../store/settings';
 import { imgUrl } from '../lib/img';
-import { artistNames, cn } from '../lib/format';
+import { artistNames, cn, trackMediaLabel } from '../lib/format';
 import { openCard } from '../lib/play';
 import type { RecentSearchHighlight, SearchEntity } from '../types';
 
@@ -28,7 +28,15 @@ export function searchKindLabel(kind: SearchEntity['kind']): string {
 
 export function highlightFromItem(item: SearchEntity, query: string): RecentSearchHighlight {
   if (item.kind === 'song') {
-    return { query, kind: 'song', id: item.id, title: item.title, subtitle: artistNames(item.artists), thumbnail: item.thumbnail };
+    return {
+      query,
+      kind: 'song',
+      ...(item.mediaType ? { mediaType: item.mediaType } : {}),
+      id: item.id,
+      title: item.title,
+      subtitle: artistNames(item.artists),
+      thumbnail: item.thumbnail,
+    };
   }
   if (item.kind === 'album') {
     return { query, kind: 'album', id: item.id, title: item.title, subtitle: artistNames(item.artists), thumbnail: item.thumbnail };
@@ -40,7 +48,7 @@ export function highlightFromItem(item: SearchEntity, query: string): RecentSear
 }
 
 function suggestionSubtitle(item: SearchEntity): string {
-  if (item.kind === 'song') return `Song · ${artistNames(item.artists)}`;
+  if (item.kind === 'song') return `${trackMediaLabel(item)} · ${artistNames(item.artists)}`;
   if (item.kind === 'album') return `Album · ${artistNames(item.artists)}`;
   if (item.kind === 'artist') return item.subtitle ? `Artist · ${item.subtitle}` : 'Artist';
   return `Playlist · ${item.author || 'Playlist'}`;

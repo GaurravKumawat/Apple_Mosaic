@@ -12,6 +12,7 @@ import { Artwork } from '../components/Artwork';
 import { Skeleton, ErrorState, EmptyState } from '../components/Skeleton';
 import { useLibraryStore } from '../store/library';
 import { useSettingsStore } from '../store/settings';
+import { trackMediaLabel } from '../lib/format';
 import type { RecentSearchHighlight } from '../types';
 
 function RecentSearchCard({ query, highlight }: { query: string; highlight?: RecentSearchHighlight }) {
@@ -20,7 +21,7 @@ function RecentSearchCard({ query, highlight }: { query: string; highlight?: Rec
   const subtitle = highlight
     ? highlight.kind === 'artist'
       ? 'Artist'
-      : `${searchKindLabel(highlight.kind)} · ${highlight.subtitle}`
+      : `${highlight.kind === 'song' ? trackMediaLabel(highlight) : searchKindLabel(highlight.kind)} · ${highlight.subtitle}`
     : 'Search';
   return (
     <div className="group relative">
@@ -125,7 +126,8 @@ export function Search() {
   if (!q) return <SearchLanding />;
 
   const ctx = { type: 'search' as const, name: `Search: ${q}` };
-  const hasResults = !!data && (data.songs.length > 0 || data.albums.length > 0 || data.artists.length > 0 || data.playlists.length > 0);
+  const videos = data?.videos || [];
+  const hasResults = !!data && (data.songs.length > 0 || videos.length > 0 || data.albums.length > 0 || data.artists.length > 0 || data.playlists.length > 0);
 
   return (
     <div className="px-4 pb-14 pt-4 sm:px-8 lg:pt-6">
@@ -165,6 +167,13 @@ export function Search() {
             <section className="min-w-0">
               <h2 className="section-title mb-2">Songs</h2>
               <SongList tracks={data.songs.slice(0, 8)} context={ctx} showArtwork showIndex={false} />
+            </section>
+          )}
+
+          {videos.length > 0 && (
+            <section className="min-w-0">
+              <h2 className="section-title mb-2">Videos</h2>
+              <SongList tracks={videos.slice(0, 8)} context={ctx} showArtwork showIndex={false} />
             </section>
           )}
 

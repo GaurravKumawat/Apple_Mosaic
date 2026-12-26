@@ -5,6 +5,10 @@ export interface ArtistRef {
 
 export interface Track {
   kind: 'song';
+  /** Audio song/track vs YouTube music video. Older cached tracks may omit this. */
+  mediaType?: 'song' | 'video';
+  /** Raw YouTube Music video type without prefix (ATV, OMV, UGC, …). */
+  videoType?: string;
   id: string;
   title: string;
   artists: ArtistRef[];
@@ -111,6 +115,7 @@ export interface SearchResults {
   query: string;
   top: Track | MediaCard | null;
   songs: Track[];
+  videos: Track[];
   albums: AlbumCard[];
   artists: ArtistCard[];
   playlists: PlaylistCard[];
@@ -127,6 +132,7 @@ export interface SuggestResponse {
 export interface RecentSearchHighlight {
   query: string;
   kind: 'song' | 'album' | 'artist' | 'playlist';
+  mediaType?: 'song' | 'video';
   id: string;
   title: string;
   subtitle: string;

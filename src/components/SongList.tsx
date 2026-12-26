@@ -3,7 +3,7 @@ import type { PlayContext, Track } from '../types';
 import { Artwork } from './Artwork';
 import { Equalizer } from './Equalizer';
 import { artworkQueryForTrack } from '../lib/artwork';
-import { cn, artistNames, formatTime } from '../lib/format';
+import { cn, artistNames, formatTime, isVideoTrack } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
 import { usePlayerStore } from '../store/player';
 import { navigateTo } from '../lib/nav';
@@ -230,6 +230,14 @@ export function SongRow({
               title="Explicit"
             >
               E
+            </span>
+          )}
+          {isVideoTrack(track) && (
+            <span
+              className="shrink-0 rounded-[3px] bg-white/15 px-1 py-[2px] text-[9px] font-semibold uppercase leading-none tracking-[0.04em] text-white/75"
+              title={track.videoType === 'OMV' ? 'Official music video' : 'Music video'}
+            >
+              Video
             </span>
           )}
         </div>

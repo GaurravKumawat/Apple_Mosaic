@@ -72,7 +72,7 @@ app.get('/api/mood', wrap(async (req, res) => {
 app.get('/api/search', wrap(async (req, res) => {
   const q = str(req.query.q);
   const type = str(req.query.type) || 'all';
-  if (!q.trim()) return res.json({ query: '', top: null, songs: [], albums: [], artists: [], playlists: [] });
+  if (!q.trim()) return res.json({ query: '', top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] });
   res.json(await search(q, type, parseCleanMode(str(req.query.clean))));
 }));
 

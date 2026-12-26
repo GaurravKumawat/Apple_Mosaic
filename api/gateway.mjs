@@ -85,7 +85,7 @@ async function route(req, res, url) {
   if (pathname === '/search') {
     const type = str(url.searchParams.get('type')) || 'all';
     if (!q.trim()) {
-      return sendJson(res, 200, { query: '', top: null, songs: [], albums: [], artists: [], playlists: [] }, CACHE.search);
+      return sendJson(res, 200, { query: '', top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] }, CACHE.search);
     }
     return sendJson(res, 200, await search(q, type, clean), CACHE.search);
   }

@@ -238,15 +238,17 @@ export function createCleanService({ browse }) {
   async function filterSearchResults(data, modeRaw) {
     const mode = parseCleanMode(modeRaw);
     if (mode === 'off' || !data) return data;
-    const [songs, albums, artists, playlists, topFiltered] = await Promise.all([
+    const hasVideos = Array.isArray(data.videos);
+    const [songs, videos, albums, artists, playlists, topFiltered] = await Promise.all([
       filterByPrimaryArtist(data.songs || [], mode),
+      hasVideos ? filterByPrimaryArtist(data.videos, mode) : Promise.resolve(undefined),
       filterByPrimaryArtist(data.albums || [], mode),
       filterArtists(data.artists || [], mode),
       filterPlaylists(data.playlists || [], mode),
       data.top ? filterSingleItem(data.top, mode) : Promise.resolve(null),
     ]);
-    const top = topFiltered || songs[0] || albums[0] || artists[0] || playlists[0] || null;
-    return { ...data, top, songs, albums, artists, playlists };
+    const top = topFiltered || songs[0] || videos?.[0] || albums[0] || artists[0] || playlists[0] || null;
+    return { ...data, top, songs, ...(hasVideos ? { videos } : {}), albums, artists, playlists };
   }
 
   /** Filter an arbitrary mixed list (cards, songs, artists, playlists) preserving order. */

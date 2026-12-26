@@ -3,7 +3,7 @@
  *
  * Everything here turns YouTube Music's deeply nested renderer trees into small,
  * stable JSON shapes that the frontend consumes:
- *   Track  { kind:'song', id, title, artists[], album?, duration, thumbnail, explicit }
+ *   Track  { kind:'song', mediaType:'song'|'video', videoType?, id, title, artists[], album?, duration, thumbnail, explicit }
  *   Album  { kind:'album', id, title, artists[], year?, thumbnail }
  *   Artist { kind:'artist', id, name, thumbnail }
  *   List   { kind:'playlist', id, title, author?, thumbnail }
@@ -181,6 +181,28 @@ function kindFromPageType(pageType, browseId = '', videoId = '') {
   return '';
 }
 
+const AUDIO_TRACK_VIDEO_TYPE = 'MUSIC_VIDEO_TYPE_ATV';
+
+/**
+ * YouTube Music labels each playable item with a `musicVideoType`:
+ * `ATV` is an audio song/art track, while `OMV` (official music video), `UGC`
+ * and other values are videos. Read it straight from the raw renderer.
+ */
+function musicVideoTypeOf(obj) {
+  const raw = deepFind(obj, 'musicVideoType');
+  return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+}
+
+function mediaFields(videoType, labelWord = '') {
+  const type = String(videoType || '').trim().toUpperCase();
+  const labelIsVideo = /^(?:video|music video)$/i.test(String(labelWord || '').trim());
+  const isVideo = type ? type !== AUDIO_TRACK_VIDEO_TYPE : labelIsVideo;
+  return {
+    mediaType: isVideo ? 'video' : 'song',
+    ...(type ? { videoType: type.replace(/^MUSIC_VIDEO_TYPE_/, '') } : {}),
+  };
+}
+
 function kindFromWord(word) {
   switch (word) {
     case 'Song':
@@ -227,6 +249,7 @@ function parseListItem(r, ctx = {}) {
   let kindWord = '';
   if (tokens.length && KIND_WORDS.has(tokens[0])) kindWord = tokens.shift();
   let kind = kindFromWord(kindWord) || ctx.kind || '';
+  const media = mediaFields(musicVideoTypeOf(r), kindWord);
 
   let duration = 0;
   for (let i = tokens.length - 1; i >= 0; i--) {
@@ -289,6 +312,7 @@ function parseListItem(r, ctx = {}) {
     if (ctx.artists && !artists.length) artists = ctx.artists;
     return {
       kind: 'song',
+      ...media,
       id: videoId,
       title,
       artists,
@@ -368,12 +392,14 @@ function parseTwoRow(r, ctx = {}) {
 
   let kind = kindFromPageType(pageType, browseId, videoId);
   if (!kind) kind = ctx.kind || 'playlist';
+  const media = mediaFields(musicVideoTypeOf(r));
 
   if (kind === 'song') {
     let artists = artistRefsFromRuns(subRuns);
     if (!artists.length) artists = splitArtists(sub);
     return {
       kind: 'song',
+      ...media,
       id: videoId || browseId,
       title,
       artists,
@@ -428,15 +454,18 @@ function parseCardShelf(cs) {
   const videoId = nav.watchEndpoint?.videoId || '';
   const thumbnail = pickThumb(cs.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails);
   const tokens = sub.split(' • ').map((s) => s.trim()).filter(Boolean);
-  let kind = kindFromWord(tokens[0]) || kindFromPageType(pageType, browseId, videoId) || 'song';
-  const rest = KIND_WORDS.has(tokens[0]) ? tokens.slice(1) : tokens;
+  const labelWord = tokens[0] || '';
+  let kind = kindFromWord(labelWord) || kindFromPageType(pageType, browseId, videoId) || 'song';
+  const rest = KIND_WORDS.has(labelWord) ? tokens.slice(1) : tokens;
   const explicit = isExplicit(cs);
+  const media = mediaFields(musicVideoTypeOf(cs), labelWord);
   if (kind === 'song') {
     let artists = artistRefsFromRuns(subRuns);
     if (!artists.length) artists = splitArtists(rest[0] || '');
     const album = rest.find((t) => !isYear(t) && !isPlays(t) && t !== rest[0]);
     return {
       kind: 'song',
+      ...media,
       id: videoId || browseId,
       title,
       artists,
@@ -702,25 +731,38 @@ function parseSearchResults(raw, type) {
 
 export async function search(query, type = 'all', clean = 'off') {
   const q = String(query || '').trim();
-  if (!q) return { query: q, top: null, songs: [], albums: [], artists: [], playlists: [] };
+  if (!q) return { query: q, top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
   const mode = parseCleanMode(clean);
   const resultKey = `search:result:${type}:${q.toLowerCase()}:${mode}`;
   const cachedResult = cache.get(resultKey);
   if (cachedResult) return cachedResult;
-  const types = ['songs', 'albums', 'artists', 'playlists'];
+  const types = ['songs', 'albums', 'artists', 'playlists', 'videos'];
   const [allRaw, ...raws] = await Promise.all([
     searchRaw(q, 'all').catch(() => null),
     ...types.map((t) => searchRaw(q, t).catch(() => null)),
   ]);
-  const parsedAll = allRaw ? parseSearchResults(allRaw, 'all') : { top: null, songs: [], albums: [], artists: [], playlists: [] };
+  const parsedAll = allRaw ? parseSearchResults(allRaw, 'all') : { top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
   const byType = {};
   types.forEach((t, i) => {
     const raw = raws[i];
-    byType[t] = raw ? parseSearchResults(raw, t).items.filter((it) => it && it.id) : [];
+    byType[t] = raw
+      ? parseSearchResults(raw, t).items
+          .filter((it) => it && it.id)
+          // Everything returned by YouTube Music's dedicated Videos tab is a video.
+          .map((it) => (t === 'videos' && it.kind === 'song' ? { ...it, mediaType: 'video' } : it))
+      : [];
   });
   const pick = (list, kind) => list.filter((it) => it.kind === kind);
   // Filtered song results carry duration + album, so prefer them over the mixed tab.
-  const songs = dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id).slice(0, 20);
+  const rawSongs = dedupeBy([...pick(byType.songs, 'song'), ...pick(parsedAll.songs, 'song')], (t) => t.id);
+  const songs = rawSongs.filter((t) => t.mediaType !== 'video').slice(0, 20);
+  const videos = dedupeBy(
+    [
+      ...pick(byType.videos, 'song'),
+      ...rawSongs.filter((t) => t.mediaType === 'video'),
+    ],
+    (t) => t.id,
+  ).slice(0, 16);
   const albums = dedupeBy([...pick(byType.albums, 'album'), ...parsedAll.albums], (t) => t.id).slice(0, 16);
   const artists = dedupeBy([...pick(byType.artists, 'artist'), ...parsedAll.artists], (t) => t.id).slice(0, 12);
   const rawPlaylists = dedupeBy([...pick(byType.playlists, 'playlist'), ...parsedAll.playlists], (t) => t.id);
@@ -731,8 +773,8 @@ export async function search(query, type = 'all', clean = 'off') {
       ? rawPlaylists
       : [...rawPlaylists.filter(isEditorialPlaylist), ...rawPlaylists.filter((p) => !isEditorialPlaylist(p))]
   ).slice(0, 16);
-  const top = parsedAll.top || songs[0] || albums[0] || artists[0] || playlists[0] || null;
-  let result = { query: q, top, songs, albums, artists, playlists };
+  const top = parsedAll.top || songs[0] || videos[0] || albums[0] || artists[0] || playlists[0] || null;
+  let result = { query: q, top, songs, videos, albums, artists, playlists };
   if (mode !== 'off') {
     try {
       result = await cleanService.filterSearchResults(result, mode);
@@ -759,15 +801,18 @@ export async function suggestRich(input, clean = 'off') {
     suggest(q).catch(() => []),
     searchRaw(q, 'all').catch(() => null),
   ]);
-  const parsed = raw ? parseSearchResults(raw, 'all') : { top: null, songs: [], albums: [], artists: [], playlists: [] };
-  let songs = (parsed.songs || []).filter((s) => s && s.kind === 'song' && s.id);
+  const parsed = raw ? parseSearchResults(raw, 'all') : { top: null, songs: [], videos: [], albums: [], artists: [], playlists: [] };
+  let songs = (parsed.songs || [])
+    .filter((s) => s && s.kind === 'song' && s.id)
+    // Keep audio songs ahead of videos, but include both with clear labels.
+    .sort((a, b) => Number(a.mediaType === 'video') - Number(b.mediaType === 'video'));
   let albums = (parsed.albums || []).filter((a) => a && a.kind === 'album' && a.id);
   let artists = (parsed.artists || []).filter((a) => a && a.kind === 'artist' && a.id);
   let playlists = (parsed.playlists || []).filter((p) => p && p.kind === 'playlist' && p.id && !isRadioPlaylist(p));
   if (mode !== 'off') {
     try {
       const filtered = await cleanService.filterSearchResults(
-        { query: q, top: null, songs, albums, artists, playlists },
+        { query: q, top: null, songs, videos: [], albums, artists, playlists },
         mode,
       );
       songs = filtered.songs;
@@ -829,7 +874,7 @@ function heroFromCard(card, index) {
   } else if (card.kind === 'artist') {
     eyebrow = 'ARTIST SPOTLIGHT';
   } else if (card.kind === 'song') {
-    eyebrow = 'NEW SONG';
+    eyebrow = card.mediaType === 'video' ? 'MUSIC VIDEO' : 'NEW SONG';
   }
   const description =
     card.kind === 'album'
@@ -838,7 +883,7 @@ function heroFromCard(card, index) {
         ? `A handpicked mix${card.author && card.author !== 'YouTube Music' ? ` from ${card.author}` : ''}, refreshed for you.`
         : card.kind === 'artist'
           ? `The essential tracks and latest releases from ${card.name || card.title}.`
-          : `The new single from ${artists}.`;
+          : `The new ${card.mediaType === 'video' ? 'music video' : 'single'} from ${artists}.`;
   return {
     eyebrow,
     title: card.title || card.name,
@@ -911,7 +956,7 @@ const latinFirst = (items, keyFn = (x) => `${x.title || x.name || ''} ${(x.artis
   [...items].sort((a, b) => Number(isLatinText(keyFn(b))) - Number(isLatinText(keyFn(a))));
 
 const isCanonicalSong = (s) =>
-  s && s.kind === 'song' && s.id && s.duration >= 60 && s.duration <= 480 && s.title.length <= 60 && (s.artists || []).length >= 1 && (s.artists || []).length <= 4 &&
+  s && s.kind === 'song' && s.mediaType !== 'video' && s.id && s.duration >= 60 && s.duration <= 480 && s.title.length <= 60 && (s.artists || []).length >= 1 && (s.artists || []).length <= 4 &&
   !/slowed|reverb|sped up|mashup|megamix|non-?stop|jukebox|dj mix|8d audio|bass boosted/i.test(s.title);
 
 function roundRobin(lists, take) {
@@ -1013,7 +1058,13 @@ async function loadFeeds() {
   const topArtists = dedupeBy([...songArtists, ...chartArtists], (a) => a.id).slice(0, 24);
   const videos = latinFirst(
     dedupeBy(
-      [...exploreBlocks.filter((b) => /video/i.test(b.title)).flatMap((b) => b.items), ...newBlocks.filter((b) => /video/i.test(b.title)).flatMap((b) => b.items)].filter((v) => v && v.id),
+      [
+        ...exploreBlocks.filter((b) => /video/i.test(b.title)).flatMap((b) => b.items),
+        ...newBlocks.filter((b) => /video/i.test(b.title)).flatMap((b) => b.items),
+      ]
+        .filter((v) => v && v.kind === 'song' && v.id)
+        // These sections are explicitly music videos, even if YouTube omits the type.
+        .map((v) => ({ ...v, mediaType: 'video' })),
       (v) => v.id,
     ),
   );
@@ -1354,6 +1405,7 @@ export async function getAutoplay(videoId) {
       }
       tracks.push({
         kind: 'song',
+        ...mediaFields(musicVideoTypeOf(r)),
         id: r.videoId,
         title,
         artists,
@@ -1419,4 +1471,4 @@ export function clearMusicCache() {
   cache.map.clear();
 }
 
-export const __debug = { parseListItem, parseTwoRow, parseDuration };
+export const __debug = { parseListItem, parseTwoRow, parseDuration, mediaFields, musicVideoTypeOf };

@@ -3,7 +3,7 @@ import type { PlayContext, Track } from '../types';
 import { Artwork } from './Artwork';
 import { Equalizer } from './Equalizer';
 import { artworkQueryForTrack } from '../lib/artwork';
-import { cn, artistNames } from '../lib/format';
+import { cn, artistNames, isVideoTrack } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
 import { usePlayerStore } from '../store/player';
 
@@ -84,9 +84,19 @@ export function SongCard({
       </div>
 
       <div className="min-w-0 flex-1">
-        <p className={cn('truncate text-[15px] font-medium leading-snug', isCurrent ? 'text-accent' : 'text-white')}>
-          {track.title}
-        </p>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <p className={cn('min-w-0 truncate text-[15px] font-medium leading-snug', isCurrent ? 'text-accent' : 'text-white')}>
+            {track.title}
+          </p>
+          {isVideoTrack(track) && (
+            <span
+              className="shrink-0 rounded-[3px] bg-white/15 px-1 py-[2px] text-[9px] font-semibold uppercase leading-none tracking-[0.04em] text-white/75"
+              title={track.videoType === 'OMV' ? 'Official music video' : 'Music video'}
+            >
+              Video
+            </span>
+          )}
+        </div>
         <p className="mt-[1px] truncate text-[13px] leading-snug text-white/55">{artistNames(track.artists)}</p>
       </div>
 
