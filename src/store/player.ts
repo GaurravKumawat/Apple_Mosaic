@@ -233,6 +233,28 @@ function syncMediaSessionState(playing: boolean) {
   }
 }
 
+let lastMediaPositionSync = 0;
+/** Keep lock-screen / system Now Playing duration on the metadata duration. */
+function syncMediaSessionPosition(position?: number, duration?: number, force = false) {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  const now = Date.now();
+  if (!force && now - lastMediaPositionSync < 900) return;
+  lastMediaPositionSync = now;
+  const st = usePlayerStore.getState();
+  const cur = currentOf(st);
+  const metaDur = cur && cur.duration > 0 ? cur.duration : 0;
+  const fallbackDur = duration && Number.isFinite(duration) && duration > 0 ? duration : st.duration || 0;
+  const dur = metaDur || fallbackDur;
+  if (!Number.isFinite(dur) || dur <= 0) return;
+  const rawPos = position != null && Number.isFinite(position) ? position : st.progress || 0;
+  const pos = Math.max(0, Math.min(dur, rawPos));
+  try {
+    navigator.mediaSession.setPositionState({ duration: dur, playbackRate: 1, position: pos });
+  } catch {
+    /* ignore unsupported / invalid state */
+  }
+}
+
 // Autoplay radio fetch de-dupe
 let autoInflight: Promise<void> | null = null;
 
@@ -382,12 +404,21 @@ function attachDeckToGraph(deck: HTMLAudioElement, initialGain: number): boolean
   }
 }
 
-function ensureAudioGraph() {
+/**
+ * Create/resume the AudioContext during the initial user play gesture so it
+ * is already running when a later automatic crossfade attaches its decks.
+ * No audio element is routed through it here: normal playback stays native.
+ */
+function ensureAudioContext(): boolean {
   configurePlaybackAudioSession();
-  if (webAudioReady || typeof window === 'undefined' || !audio || !spareAudio) return;
+  if (audioCtx && masterGain) {
+    if (String(audioCtx.state) !== 'running') void audioCtx.resume().catch(() => {});
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
   const audioWindow = window as typeof window & { webkitAudioContext?: typeof AudioContext };
   const Ctor = window.AudioContext || audioWindow.webkitAudioContext;
-  if (!Ctor) return;
+  if (!Ctor) return false;
   try {
     const ctx = new Ctor();
     const master = ctx.createGain();
@@ -398,10 +429,6 @@ function ensureAudioGraph() {
     audioCtx = ctx;
     masterGain = master;
     deckGains = new WeakMap<HTMLAudioElement, GainNode>();
-    // CORS mode lets the media element feed Web Audio gain nodes cleanly.
-    // Stream candidates returned by /api/stream all send CORS headers.
-    if (!attachDeckToGraph(audio, 1)) throw new Error('Could not attach active audio deck');
-    if (!attachDeckToGraph(spareAudio, 0)) throw new Error('Could not attach spare audio deck');
     webAudioReady = true;
 
     const nudgeContext = () => {
@@ -414,6 +441,7 @@ function ensureAudioGraph() {
       /* ignore */
     }
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    return true;
   } catch {
     try {
       void audioCtx?.close();
@@ -424,7 +452,16 @@ function ensureAudioGraph() {
     masterGain = null;
     deckGains = new WeakMap<HTMLAudioElement, GainNode>();
     webAudioReady = false;
+    return false;
   }
+}
+
+function ensureAudioGraph() {
+  if (!ensureAudioContext() || !audio || !spareAudio) return;
+  // CORS mode lets the media elements feed Web Audio gain nodes cleanly.
+  // Stream candidates returned by /api/stream all send CORS headers.
+  attachDeckToGraph(audio, 1);
+  attachDeckToGraph(spareAudio, 0);
 }
 
 function setNodeGain(node: GainNode | undefined, value: number) {
@@ -771,6 +808,7 @@ function finishCrossfade() {
   });
   if (nextTrack) setMediaMetadata(nextTrack);
   syncMediaSessionState(true);
+  syncMediaSessionPosition(activeTime, duration, true);
   applyVolume();
   persistNow();
   if (nextTrack) afterTrackStarted();
@@ -1312,7 +1350,7 @@ async function allCandidatesFailed(token: number) {
 }
 
 async function loadAndPlay(resumeAt = 0) {
-  configurePlaybackAudioSession();
+  ensureAudioContext();
   cancelCrossfade();
   invalidatePreload();
   plannedNext = null;
@@ -1482,6 +1520,7 @@ function wireDeck(el: HTMLAudioElement) {
     const time = dur > 0 ? Math.min(el.currentTime, dur) : el.currentTime;
     usePlayerStore.setState({ progress: time });
     schedulePersist();
+    syncMediaSessionPosition(time, dur);
 
     // Some iOS builds keep the native media element "playing" in the phantom
     // second half (or stall at the real end). End the track at metadata duration.
@@ -1526,6 +1565,7 @@ function wireDeck(el: HTMLAudioElement) {
     consecutiveFailures = 0;
     usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null });
     syncMediaSessionState(true);
+    syncMediaSessionPosition(el.currentTime, undefined, true);
     // Fallback gentle fade-in when a track starts after the previous one ended
     // without a crossfade (e.g. very short track or blocked second deck).
     if (!crossfade) {
@@ -1558,6 +1598,7 @@ function wireDeck(el: HTMLAudioElement) {
     if (switching || el.ended) return;
     if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isPlaying: false });
     syncMediaSessionState(false);
+    syncMediaSessionPosition(el.currentTime, undefined, true);
     schedulePersist();
   });
   el.addEventListener('ended', () => {
@@ -1772,7 +1813,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   play: () => {
-    configurePlaybackAudioSession();
+    ensureAudioContext();
     const st = get();
     const cur = currentOf(st);
     if (!cur || !audio) return;
@@ -1845,6 +1886,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       xf.handoff?.pause();
       set({ isPlaying: false });
       syncMediaSessionState(false);
+      syncMediaSessionPosition(undefined, undefined, true);
       schedulePersist();
       return;
     }
@@ -1855,6 +1897,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     applyVolume();
     set({ isPlaying: false });
     syncMediaSessionState(false);
+    syncMediaSessionPosition(undefined, undefined, true);
   },
 
   toggle: () => {
@@ -1938,6 +1981,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     applyVolume();
     set({ progress: t });
+    syncMediaSessionPosition(t, dur, true);
     schedulePersist();
   },
 
