@@ -243,6 +243,7 @@ export function PillControls({ className }: { className?: string }) {
       <button
         type="button"
         aria-label={spatialMix ? 'Spatial Automix on' : 'Spatial Automix off'}
+        title={spatialMix ? 'Crossfade on' : 'Crossfade off'}
         aria-pressed={spatialMix}
         onClick={() => st.toggleSpatialMix()}
         className={pill(spatialMix)}
@@ -648,6 +649,7 @@ export function QueueScreen({ track, className }: { track: Track; className?: st
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
   const spatialMix = usePlayerStore((s) => s.spatialMix);
+  const isCrossfading = usePlayerStore((s) => s.isCrossfading);
   const error = usePlayerStore((s) => s.error);
   const st = usePlayerStore.getState();
 
@@ -675,7 +677,9 @@ export function QueueScreen({ track, className }: { track: Track; className?: st
         <SeekBar value={progress} max={max} onSeek={(t) => st.seek(t)} size="sm" className="py-1" />
         <div className="grid grid-cols-3 items-center text-[12px] tabular-nums text-white/50">
           <span>{formatTime(progress)}</span>
-          <span className="text-center text-[12px] font-medium text-white/70">{spatialMix ? 'Mixing' : 'Playing'}</span>
+          <span className="text-center text-[12px] font-medium text-white/70">
+            {isCrossfading ? 'Crossfading…' : spatialMix ? 'Mixing' : 'Playing'}
+          </span>
           <span className="text-right">-{formatTime(remaining)}</span>
         </div>
         <Transport
