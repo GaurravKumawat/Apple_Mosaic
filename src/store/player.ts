@@ -124,8 +124,10 @@ interface CrossfadeState {
   gainOut: number;
   gainIn: number;
   raf: number;
+  finishTimer: number;
   token: number;
   onIncomingError: () => void;
+  onIncomingEnded: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +171,8 @@ const CROSSFADE_TRIGGER_LEAD = 0.45;
 let mixGain = 1;
 let fadingOut = false;
 let fadeRaf = 0;
+let fadeTimer: number | undefined;
+let pendingFadeFinish: (() => void) | null = null;
 let pendingFadeIn = false;
 
 let crossfade: CrossfadeState | null = null;
@@ -191,6 +195,38 @@ let audioCtx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
 let deckGains = new WeakMap<HTMLAudioElement, GainNode>();
 let webAudioReady = false;
+let audioSessionConfigured = false;
+
+function isIOSAudio() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iP(hone|ad|od)/i.test(ua)) return true;
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+}
+
+/** Ask Safari for a playback audio session so background/lock audio is allowed. */
+function configurePlaybackAudioSession() {
+  if (audioSessionConfigured || typeof navigator === 'undefined') return;
+  try {
+    const session = (navigator as Navigator & { audioSession?: { type?: string } }).audioSession;
+    if (session) {
+      session.type = 'playback';
+      audioSessionConfigured = true;
+    }
+  } catch {
+    /* Audio Session API unavailable or blocked outside a gesture */
+  }
+}
+
+function syncMediaSessionState(playing: boolean) {
+  try {
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 // Autoplay radio fetch de-dupe
 let autoInflight: Promise<void> | null = null;
@@ -322,7 +358,27 @@ function prefetchNext() {
 // ---------------------------------------------------------------------------
 const clampUnit = (value: number) => Math.max(0, Math.min(1, value));
 
+function attachDeckToGraph(deck: HTMLAudioElement, initialGain: number): boolean {
+  if (!audioCtx || !masterGain || deckGains.has(deck)) return deckGains.has(deck);
+  try {
+    deck.crossOrigin = 'anonymous';
+    if (!deck.crossOrigin) deck.setAttribute('crossorigin', 'anonymous');
+    const src = audioCtx.createMediaElementSource(deck);
+    const gain = audioCtx.createGain();
+    gain.gain.value = initialGain;
+    src.connect(gain);
+    gain.connect(masterGain);
+    deckGains.set(deck, gain);
+    deck.volume = 1;
+    deck.muted = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function ensureAudioGraph() {
+  configurePlaybackAudioSession();
   if (webAudioReady || typeof window === 'undefined' || !audio || !spareAudio) return;
   const audioWindow = window as typeof window & { webkitAudioContext?: typeof AudioContext };
   const Ctor = window.AudioContext || audioWindow.webkitAudioContext;
@@ -334,33 +390,24 @@ function ensureAudioGraph() {
     master.gain.value = st.muted ? 0 : st.volume;
     master.connect(ctx.destination);
 
-    // CORS mode lets the media element feed Web Audio gain nodes cleanly.
-    // Stream candidates returned by /api/stream all send CORS headers.
-    for (const deck of [audio, spareAudio]) {
-      deck.crossOrigin = 'anonymous';
-      if (!deck.crossOrigin) deck.setAttribute('crossorigin', 'anonymous');
-      deck.volume = 1;
-      deck.muted = false;
-    }
-
-    const srcA = ctx.createMediaElementSource(audio);
-    const gainA = ctx.createGain();
-    gainA.gain.value = 1;
-    srcA.connect(gainA);
-    gainA.connect(master);
-    const srcB = ctx.createMediaElementSource(spareAudio);
-    const gainB = ctx.createGain();
-    gainB.gain.value = 0;
-    srcB.connect(gainB);
-    gainB.connect(master);
-
     audioCtx = ctx;
     masterGain = master;
-    deckGains = new WeakMap<HTMLAudioElement, GainNode>([
-      [audio, gainA],
-      [spareAudio, gainB],
-    ]);
+    deckGains = new WeakMap<HTMLAudioElement, GainNode>();
+    // CORS mode lets the media element feed Web Audio gain nodes cleanly.
+    // Stream candidates returned by /api/stream all send CORS headers.
+    if (!attachDeckToGraph(audio, 1)) throw new Error('Could not attach active audio deck');
+    if (!attachDeckToGraph(spareAudio, 0)) throw new Error('Could not attach spare audio deck');
     webAudioReady = true;
+
+    const nudgeContext = () => {
+      if (!audioCtx || !usePlayerStore.getState().isPlaying) return;
+      if (String(audioCtx.state) !== 'running') void audioCtx.resume().catch(() => {});
+    };
+    try {
+      ctx.addEventListener('statechange', nudgeContext);
+    } catch {
+      /* ignore */
+    }
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
   } catch {
     try {
@@ -391,20 +438,49 @@ function applyVolume() {
   const vol = clampUnit(st.volume);
   if (webAudioReady && audioCtx && masterGain) {
     const target = st.muted ? 0 : vol;
-    for (const deck of [audio, spareAudio]) {
-      if (!deck) continue;
-      deck.volume = 1;
-      deck.muted = false;
-    }
     try {
       masterGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.012);
     } catch {
       masterGain.gain.value = target;
     }
-    // An active crossfade schedules its own curves on the two deck gains.
-    if (!crossfade) {
-      setNodeGain(audio ? deckGains.get(audio) : undefined, mixGain);
-      if (spareAudio && spareAudio !== audio) setNodeGain(deckGains.get(spareAudio), 0);
+    if (crossfade) {
+      // Scheduled Web Audio curves own graphed deck gains; native fallback
+      // decks (iOS background handoff) still use element volume.
+      for (const deck of [audio, spareAudio]) {
+        if (deck && deckGains.has(deck)) {
+          deck.volume = 1;
+          deck.muted = false;
+        }
+      }
+      if (!deckGains.has(crossfade.outgoing)) {
+        crossfade.outgoing.muted = st.muted;
+        crossfade.outgoing.volume = clampUnit(vol * crossfade.gainOut);
+      }
+      if (!deckGains.has(crossfade.incoming)) {
+        crossfade.incoming.muted = st.muted;
+        crossfade.incoming.volume = clampUnit(vol * crossfade.gainIn);
+      }
+      return;
+    }
+    const activeNode = audio ? deckGains.get(audio) : undefined;
+    if (activeNode && audio) {
+      audio.volume = 1;
+      audio.muted = false;
+      setNodeGain(activeNode, mixGain);
+    } else if (audio) {
+      audio.muted = st.muted;
+      audio.volume = clampUnit(vol * mixGain);
+    }
+    if (spareAudio && spareAudio !== audio) {
+      const spareNode = deckGains.get(spareAudio);
+      if (spareNode) {
+        spareAudio.volume = 1;
+        spareAudio.muted = false;
+        setNodeGain(spareNode, 0);
+      } else {
+        spareAudio.muted = st.muted;
+        spareAudio.volume = 0;
+      }
     }
     return;
   }
@@ -466,6 +542,11 @@ function cancelFade() {
     cancelAnimationFrame(fadeRaf);
     fadeRaf = 0;
   }
+  if (fadeTimer !== undefined) {
+    window.clearTimeout(fadeTimer);
+    fadeTimer = undefined;
+  }
+  pendingFadeFinish = null;
 }
 
 function fadeMixTo(target: number, ms: number, onDone?: () => void) {
@@ -473,7 +554,32 @@ function fadeMixTo(target: number, ms: number, onDone?: () => void) {
   const from = mixGain;
   const start = performance.now();
   const safeMs = Math.max(60, ms);
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    pendingFadeFinish = null;
+    if (fadeRaf) {
+      cancelAnimationFrame(fadeRaf);
+      fadeRaf = 0;
+    }
+    if (fadeTimer !== undefined) {
+      window.clearTimeout(fadeTimer);
+      fadeTimer = undefined;
+    }
+    mixGain = target;
+    applyVolume();
+    onDone?.();
+  };
+  pendingFadeFinish = finish;
+  // rAF is paused in background tabs; never leave background playback stuck
+  // at zero gain (or a sleep-timer pause unfired).
+  if (typeof document !== 'undefined' && document.hidden) {
+    finish();
+    return;
+  }
   const step = (now: number) => {
+    if (done) return;
     const p = Math.min(1, (now - start) / safeMs);
     mixGain = from + (target - from) * p;
     applyVolume();
@@ -481,10 +587,11 @@ function fadeMixTo(target: number, ms: number, onDone?: () => void) {
       fadeRaf = requestAnimationFrame(step);
     } else {
       fadeRaf = 0;
-      onDone?.();
+      finish();
     }
   };
   fadeRaf = requestAnimationFrame(step);
+  fadeTimer = window.setTimeout(finish, safeMs + 180);
 }
 
 function hardStopDeck(el: HTMLAudioElement | null) {
@@ -496,7 +603,7 @@ function hardStopDeck(el: HTMLAudioElement | null) {
   } catch {
     /* ignore */
   }
-  if (!webAudioReady) el.volume = 0;
+  if (!webAudioReady || !deckGains.has(el)) el.volume = 0;
 }
 
 function resetPreloadState() {
@@ -509,6 +616,24 @@ function resetPreloadState() {
 function invalidatePreload() {
   resetPreloadState();
   if (spareAudio && !crossfade && !crossfadePreparing) hardStopDeck(spareAudio);
+}
+
+function clearCrossfadeFinishTimer(xf: CrossfadeState) {
+  if (xf.finishTimer) {
+    window.clearTimeout(xf.finishTimer);
+    xf.finishTimer = 0;
+  }
+}
+
+function scheduleCrossfadeFinishTimer(xf: CrossfadeState) {
+  clearCrossfadeFinishTimer(xf);
+  const now = performance.now();
+  const elapsed = Math.max(0, (xf.pausedAt || now) - xf.startedAt);
+  const remaining = Math.max(30, xf.durationMs - elapsed + 60);
+  xf.finishTimer = window.setTimeout(() => {
+    xf.finishTimer = 0;
+    if (crossfade === xf && !xf.pausedAt) finishCrossfade();
+  }, remaining);
 }
 
 function tickCrossfade() {
@@ -538,7 +663,9 @@ function finishCrossfade() {
   crossfadePrepSeq++;
   crossfadePreparing = null;
   if (xf.raf) cancelAnimationFrame(xf.raf);
+  clearCrossfadeFinishTimer(xf);
   xf.incoming.removeEventListener('error', xf.onIncomingError);
+  xf.incoming.removeEventListener('ended', xf.onIncomingEnded);
 
   const outgoing = xf.outgoing;
   const incoming = xf.incoming;
@@ -591,6 +718,7 @@ function finishCrossfade() {
     duration,
   });
   if (nextTrack) setMediaMetadata(nextTrack);
+  syncMediaSessionState(true);
   applyVolume();
   persistNow();
   if (nextTrack) afterTrackStarted();
@@ -605,7 +733,9 @@ function cancelCrossfade() {
   if (!xf && !prep) return;
   if (xf) {
     if (xf.raf) cancelAnimationFrame(xf.raf);
+    clearCrossfadeFinishTimer(xf);
     xf.incoming.removeEventListener('error', xf.onIncomingError);
+    xf.incoming.removeEventListener('ended', xf.onIncomingEnded);
     hardStopDeck(xf.incoming);
   } else if (prep) {
     hardStopDeck(prep.incoming);
@@ -622,7 +752,9 @@ function abortCrossfadeToOutgoing() {
   if (!xf) return;
   crossfade = null;
   if (xf.raf) cancelAnimationFrame(xf.raf);
+  clearCrossfadeFinishTimer(xf);
   xf.incoming.removeEventListener('error', xf.onIncomingError);
+  xf.incoming.removeEventListener('ended', xf.onIncomingEnded);
   hardStopDeck(xf.incoming);
   resetPreloadState();
   crossfadeFailedForLoad = loadToken;
@@ -834,6 +966,7 @@ async function beginCrossfade(nextIndex: number) {
   ensureAudioGraph();
   const outgoing = audio;
   const incoming = spareAudio;
+  if (webAudioReady && !deckGains.has(outgoing)) return;
   const token = loadToken;
   const seq = ++crossfadePrepSeq;
   crossfadePreparing = { seq, incoming };
@@ -903,7 +1036,15 @@ async function beginCrossfade(nextIndex: number) {
   const onIncomingError = () => {
     if (crossfade && crossfade.incoming === incoming) abortCrossfadeToOutgoing();
   };
+  // If the incoming track reaches its end while the blend is still waiting
+  // (e.g. heavily throttled background timer), still advance cleanly.
+  const onIncomingEnded = () => {
+    if (!crossfade || crossfade.incoming !== incoming) return;
+    finishCrossfade();
+    if (audio?.ended) handleEnded(false);
+  };
   incoming.addEventListener('error', onIncomingError);
+  incoming.addEventListener('ended', onIncomingEnded);
   crossfade = {
     outgoing,
     incoming,
@@ -917,13 +1058,16 @@ async function beginCrossfade(nextIndex: number) {
     gainOut: 1,
     gainIn: 0,
     raf: 0,
+    finishTimer: 0,
     token,
     onIncomingError,
+    onIncomingEnded,
   };
   usePlayerStore.setState({ isCrossfading: true });
   if (webAudioReady) scheduleCrossfadeCurves(crossfade, 0, fadeMs);
   else applyVolume();
   crossfade.raf = requestAnimationFrame(tickCrossfade);
+  scheduleCrossfadeFinishTimer(crossfade);
 }
 
 // ---------------------------------------------------------------------------
@@ -994,7 +1138,8 @@ function finishQueueEnd() {
   }
   resetMix();
   applyVolume();
-  usePlayerStore.setState({ isPlaying: false, progress: 0, isBuffering: false });
+  usePlayerStore.setState({ isPlaying: false, progress: 0, isBuffering: false, isCrossfading: false });
+  syncMediaSessionState(false);
   persistNow();
 }
 
@@ -1005,11 +1150,13 @@ function failPlayback(token: number) {
     isLoading: false,
     isBuffering: false,
     isPlaying: false,
+    isCrossfading: false,
     error:
       useOfflineStore.getState().online === false || (typeof navigator !== 'undefined' && navigator.onLine === false)
         ? 'You’re offline — only downloaded music can be played.'
         : 'Unable to play this track right now.',
   });
+  syncMediaSessionState(false);
   // Auto-skip to the next track a couple of times if the queue has more music.
   if (consecutiveFailures < 2 && st.queue.length > 1) {
     consecutiveFailures++;
@@ -1174,6 +1321,7 @@ function stopEngine() {
   hardStopDeck(audio);
   hardStopDeck(spareAudio);
   usePlayerStore.setState({ isCrossfading: false });
+  syncMediaSessionState(false);
   window.setTimeout(() => {
     switching = false;
   }, 30);
@@ -1278,7 +1426,8 @@ function wireDeck(el: HTMLAudioElement) {
       remaining > 0.12 &&
       !crossfade &&
       !crossfadePreparing &&
-      crossfadeFailedForLoad !== loadToken
+      crossfadeFailedForLoad !== loadToken &&
+      (!webAudioReady || deckGains.has(el))
     ) {
       const ni = resolveNextIndex(s);
       if (ni != null) {
@@ -1303,6 +1452,7 @@ function wireDeck(el: HTMLAudioElement) {
     hasPlayedCurrent = true;
     consecutiveFailures = 0;
     usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null });
+    syncMediaSessionState(true);
     // Fallback gentle fade-in when a track starts after the previous one ended
     // without a crossfade (e.g. very short track or blocked second deck).
     if (!crossfade) {
@@ -1334,6 +1484,7 @@ function wireDeck(el: HTMLAudioElement) {
     if (el !== audio) return;
     if (switching || el.ended) return;
     if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isPlaying: false });
+    syncMediaSessionState(false);
     schedulePersist();
   });
   el.addEventListener('ended', () => {
@@ -1353,6 +1504,110 @@ function wireDeck(el: HTMLAudioElement) {
 }
 if (audioDeckA) wireDeck(audioDeckA);
 if (audioDeckB) wireDeck(audioDeckB);
+
+function resumeWebAudioIfNeeded() {
+  const ctx = audioCtx;
+  if (!ctx || !usePlayerStore.getState().isPlaying) return;
+  if (String(ctx.state) !== 'running') void ctx.resume().catch(() => {});
+}
+
+function attachActiveNativeDeckToGraph() {
+  if (!webAudioReady || !audio || deckGains.has(audio)) return;
+  if (!audio.getAttribute('src')) return;
+  if (attachDeckToGraph(audio, 1)) applyVolume();
+}
+
+/**
+ * iOS suspends Web Audio when Safari is backgrounded or the screen locks,
+ * while a plain HTMLAudioElement keeps playing. Swap the active track onto a
+ * fresh native deck before backgrounding and re-attach it to the Web Audio
+ * graph when the page returns to the foreground.
+ */
+function swapActiveDeckToNativeForBackground() {
+  if (!isIOSAudio() || !webAudioReady || !audio || !deckGains.has(audio)) return;
+  const old = audio;
+  const src = old.currentSrc || old.getAttribute('src') || '';
+  if (!src) return;
+  const wasPlaying = !old.paused && !old.ended;
+  const at = Number.isFinite(old.currentTime) ? old.currentTime : 0;
+
+  const replacement = new Audio();
+  replacement.preload = 'auto';
+  replacement.crossOrigin = 'anonymous';
+  wireDeck(replacement);
+
+  const oldSpare = spareAudio && spareAudio !== old ? spareAudio : null;
+  crossfadePrepSeq++;
+  crossfadePreparing = null;
+  crossfadeFailedForLoad = -1;
+  crossfadeAttemptedToken = -1;
+  resetPreloadState();
+  plannedNext = null;
+  hardStopDeck(old);
+  if (oldSpare) {
+    hardStopDeck(oldSpare);
+    spareAudio = oldSpare;
+  } else {
+    spareAudio = old;
+  }
+  audio = replacement;
+  loadToken += 1;
+  switching = false;
+  mediaDurationInflated = false;
+  endHandledForLoad = false;
+  lastDurationWatchTime = 0;
+  lastDurationWatchAdvanceAt = performance.now();
+  pendingResume = 0;
+  mixGain = 1;
+  fadingOut = false;
+  pendingFadeIn = false;
+  usePlayerStore.setState({ isCrossfading: false });
+  applyVolume();
+
+  const restore = () => {
+    if (audio !== replacement) return;
+    if (at > 0.05) {
+      try {
+        replacement.currentTime = at;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (wasPlaying) {
+      replacement.play().catch(() => {
+        if (audio === replacement) {
+          usePlayerStore.setState({ isPlaying: false });
+          syncMediaSessionState(false);
+        }
+      });
+    }
+  };
+  replacement.addEventListener('loadedmetadata', restore, { once: true });
+  replacement.src = src;
+  replacement.load();
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      // Finish any rAF-driven fallback fade immediately so background audio
+      // never stays at zero gain.
+      if (pendingFadeFinish) pendingFadeFinish();
+      if (isIOSAudio()) {
+        if (crossfade) finishCrossfade();
+        else if (crossfadePreparing) cancelCrossfade();
+        swapActiveDeckToNativeForBackground();
+      }
+      return;
+    }
+    resumeWebAudioIfNeeded();
+    attachActiveNativeDeckToGraph();
+    if (crossfade && !crossfade.raf && !crossfade.pausedAt) {
+      crossfade.raf = requestAnimationFrame(tickCrossfade);
+      scheduleCrossfadeFinishTimer(crossfade);
+    }
+  });
+}
 
 // Watch for the iOS inflated-duration stall at the real end of the track,
 // where playback freezes at metadata duration and the native `ended` event
@@ -1449,6 +1704,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   play: () => {
+    configurePlaybackAudioSession();
     ensureAudioGraph();
     const st = get();
     const cur = currentOf(st);
@@ -1463,6 +1719,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         const remainingMs = Math.max(60, xf.durationMs - (now - xf.startedAt));
         if (webAudioReady) scheduleCrossfadeCurves(xf, xf.pausedP, remainingMs);
         if (!xf.raf) xf.raf = requestAnimationFrame(tickCrossfade);
+        scheduleCrossfadeFinishTimer(xf);
       }
       const outgoingPlay = xf.outgoing.play();
       const incomingPlay = xf.incoming.play();
@@ -1508,6 +1765,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         cancelAnimationFrame(xf.raf);
         xf.raf = 0;
       }
+      clearCrossfadeFinishTimer(xf);
       if (webAudioReady && audioCtx) {
         setNodeGain(deckGains.get(xf.outgoing), g.out);
         setNodeGain(deckGains.get(xf.incoming), g.in);
@@ -1517,6 +1775,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       xf.outgoing.pause();
       xf.incoming.pause();
       set({ isPlaying: false });
+      syncMediaSessionState(false);
       schedulePersist();
       return;
     }
@@ -1526,6 +1785,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audio?.pause();
     applyVolume();
     set({ isPlaying: false });
+    syncMediaSessionState(false);
   },
 
   toggle: () => {
