@@ -8,9 +8,19 @@
  */
 import fs from 'node:fs';
 import { once } from 'node:events';
-import { getTaggedTrack, listTaggedTrackIds } from './tagger.mjs';
+import {
+  getPreparedTaggedTrack,
+  getTaggedTrack,
+  listPreparedTrackIds,
+  listTaggedTrackIds,
+  removePreparedJob,
+} from './tagger.mjs';
 
 const MAX_TRACKS = 150;
+const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+
+// Per-job pacing state while the browser uploads audio for a bulk job.
+const preparedPacing = new Map();
 
 /**
  * Pacing between tracks (env-overridable). Downloads are intentionally spread
@@ -47,6 +57,24 @@ export function planBulkDelay({ previousCached = false, nextCached = false, unca
     return randBetween(BULK_PAUSE_MIN, BULK_PAUSE_MAX);
   }
   return randBetween(BULK_MIN_GAP, BULK_MAX_GAP);
+}
+
+/**
+ * Record one browser-prepared track for a bulk job and return the gentle
+ * randomised delay the browser should wait before fetching the next one.
+ */
+export function notePreparedTrack(jobId) {
+  const key = String(jobId || '');
+  if (!JOB_ID_RE.test(key)) return 0;
+  const state = preparedPacing.get(key) || { uncachedDone: 0 };
+  state.uncachedDone += 1;
+  preparedPacing.set(key, state);
+  // Keep abandoned job entries bounded.
+  if (preparedPacing.size > 500) {
+    const oldest = preparedPacing.keys().next().value;
+    if (oldest !== undefined) preparedPacing.delete(oldest);
+  }
+  return planBulkDelay({ previousCached: false, nextCached: false, uncachedDone: state.uncachedDone });
 }
 
 /** Sleep in small slices so a closed tab/download can abort the job promptly. */
@@ -127,11 +155,23 @@ function uniqueEntryName(name, used) {
  * Stream a ZIP archive of tagged .m4a files to `res`.
  * Returns true when the response was handled, false if no valid tracks.
  */
-export async function streamBulkZip(req, res, tracksIn, { quality = 'standard', name = 'Apple Music' } = {}) {
+export async function streamBulkZip(
+  req,
+  res,
+  tracksIn,
+  { quality = 'standard', name = 'Apple Music', jobId = '', prepErrors: prepErrorsIn = [] } = {},
+) {
   const list = (Array.isArray(tracksIn) ? tracksIn : [])
     .filter((t) => t && /^[\w-]{6,20}$/.test(String(t.id || '')))
     .slice(0, MAX_TRACKS);
   if (!list.length) return false;
+  const job = JOB_ID_RE.test(String(jobId || '')) ? String(jobId) : '';
+  const prepErrors = new Map();
+  if (Array.isArray(prepErrorsIn)) {
+    for (const entry of prepErrorsIn) {
+      if (entry && entry.id) prepErrors.set(String(entry.id), String(entry.error || ''));
+    }
+  }
 
   const label = cleanArchiveName(name);
   const zipName = `${label} - ${list.length} ${list.length === 1 ? 'song' : 'songs'}.zip`;
@@ -198,16 +238,21 @@ export async function streamBulkZip(req, res, tracksIn, { quality = 'standard', 
 
   try {
     const cachedIds = await listTaggedTrackIds();
+    const preparedIds = job ? await listPreparedTrackIds(job) : new Set();
     let lastCached = false;
     let uncachedDone = 0;
 
     for (let i = 0; i < list.length; i++) {
       if (aborted || res.destroyed) return true;
       const track = list[i];
+      const trackId = String(track.id);
+      const isPrepared = preparedIds.has(trackId);
 
       // Randomised pacing between tracks to keep request patterns gentle.
+      // Browser-assisted jobs were already paced while preparing; final ZIP
+      // assembly only touches local prepared files, so cached jitter applies.
       if (i > 0) {
-        const nextCached = cachedIds.has(String(track.id));
+        const nextCached = !!job || isPrepared || cachedIds.has(trackId);
         const waitMs = planBulkDelay({ previousCached: lastCached, nextCached, uncachedDone });
         if (waitMs > 0) {
           console.log(
@@ -219,15 +264,28 @@ export async function streamBulkZip(req, res, tracksIn, { quality = 'standard', 
       }
 
       try {
-        const { path: filePath, filename, cached } = await getTaggedTrack(track, { quality });
+        let tagged;
+        if (job) {
+          // Browser-assisted job: the browser already fetched the audio using
+          // its own connection and uploaded it for tagging. Never wait on this
+          // host's blocked egress for tracks the browser could not prepare.
+          if (!isPrepared) {
+            throw new Error(prepErrors.get(trackId) || 'Could not download this track on this device');
+          }
+          tagged = await getPreparedTaggedTrack(job, trackId);
+          if (!tagged) throw new Error('Could not include this prepared track');
+        } else {
+          tagged = await getTaggedTrack(track, { quality });
+        }
+        const { path: filePath, filename, cached } = tagged;
         lastCached = !!cached;
         if (!cached) uncachedDone++;
         const entryName = uniqueEntryName(filename, usedNames);
         await addFile(entryName, filePath);
         console.log(`[bulk] ${i + 1}/${list.length} ${cached ? 'cached' : 'tagged'} ${entryName}`);
       } catch (err) {
-        lastCached = false;
-        uncachedDone++;
+        lastCached = !!job;
+        if (!job) uncachedDone++;
         failed.push(`${track.title || track.id}: ${err?.message || 'failed'}`);
         console.warn(`[bulk] ${i + 1}/${list.length} failed ${track.title || track.id}: ${err?.message || err}`);
       }
@@ -281,6 +339,11 @@ export async function streamBulkZip(req, res, tracksIn, { quality = 'standard', 
       res.destroy();
     } catch {
       /* ignore */
+    }
+  } finally {
+    if (job) {
+      preparedPacing.delete(job);
+      await removePreparedJob(job);
     }
   }
   return true;

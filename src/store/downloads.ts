@@ -175,7 +175,7 @@ async function fetchTrackFromStream(track: Track): Promise<{ blob: Blob; source?
   throw lastError || new Error('No playable audio source');
 }
 
-async function fetchTrackBlob(track: Track): Promise<{ blob: Blob; source?: string }> {
+export async function fetchTrackBlob(track: Track): Promise<{ blob: Blob; source?: string }> {
   let directError: Error | null = null;
   try {
     return await fetchTrackFromStream(track);

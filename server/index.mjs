@@ -10,7 +10,8 @@ import { getStream, relayAudio, instanceStatus } from './stream.mjs';
 import { findArtwork, getLyrics } from './media.mjs';
 import { getAudioFile, buildDownloadFilename } from './download.mjs';
 import { getProxiedImage } from './imgproxy.mjs';
-import { streamBulkZip } from './bulk.mjs';
+import { streamBulkZip, notePreparedTrack } from './bulk.mjs';
+import { prepareTaggedTrack } from './tagger.mjs';
 import { parseCleanMode, parseHideVideos } from './clean.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -188,6 +189,52 @@ app.get('/api/instances', (req, res) => res.json({ instances: instanceStatus() }
 // Bulk library download: streams a ZIP of tagged .m4a files (metadata, iTunes
 // artwork and LRCLIB plain lyrics embedded). Accepts JSON or form submissions.
 const bulkBody = [express.urlencoded({ extended: false, limit: '4mb' }), express.json({ limit: '4mb' })];
+const bulkJobRe = /^[a-zA-Z0-9_-]{8,80}$/;
+
+function parseBulkTrackMeta(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 12_000) return null;
+  try {
+    return JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Browser-assisted bulk preparation: when the backend host's egress is blocked
+// by YouTube, the browser fetches audio over its own connection (the same path
+// individual downloads use) and uploads each track here one at a time. The
+// server tags/caches it for the final streaming ZIP job.
+app.post(
+  '/api/download/bulk/prepare',
+  express.raw({ type: () => true, limit: '64mb' }),
+  wrap(async (req, res) => {
+    const job = str(req.query.job);
+    if (!bulkJobRe.test(job)) return res.status(400).json({ error: 'Invalid bulk download job' });
+    const track = parseBulkTrackMeta(str(req.query.meta));
+    if (!track || !/^[\w-]{6,20}$/.test(String(track.id || ''))) {
+      return res.status(400).json({ error: 'Invalid track metadata' });
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length < 20_000) {
+      return res.status(400).json({ error: 'Downloaded audio file was empty' });
+    }
+    try {
+      const tagged = await prepareTaggedTrack(track, req.body, {
+        quality: str(req.query.quality) || 'standard',
+        jobId: job,
+      });
+      res.json({
+        ok: true,
+        filename: tagged.filename,
+        bytes: req.body.length,
+        nextDelayMs: notePreparedTrack(job),
+      });
+    } catch (err) {
+      const message = err?.message || 'Could not prepare this track';
+      res.status(/Invalid|empty/i.test(message) ? 400 : 502).json({ error: message });
+    }
+  }),
+);
+
 app.post('/api/download/bulk', bulkBody, wrap(async (req, res) => {
   let tracks = req.body?.tracks;
   if (typeof tracks === 'string') {
@@ -197,12 +244,23 @@ app.post('/api/download/bulk', bulkBody, wrap(async (req, res) => {
       tracks = [];
     }
   }
+  let prepErrors = req.body?.prepErrors;
+  if (typeof prepErrors === 'string') {
+    try {
+      prepErrors = JSON.parse(prepErrors);
+    } catch {
+      prepErrors = [];
+    }
+  }
   if (!Array.isArray(tracks) || !tracks.length) {
     return res.status(400).json({ error: 'No tracks selected' });
   }
+  const jobId = str(req.body?.job);
   const started = await streamBulkZip(req, res, tracks, {
     quality: str(req.body?.quality) || 'standard',
     name: str(req.body?.name) || 'Apple Music',
+    jobId: bulkJobRe.test(jobId) ? jobId : '',
+    prepErrors: Array.isArray(prepErrors) ? prepErrors : [],
   });
   if (!started && !res.headersSent) res.status(400).json({ error: 'No valid tracks selected' });
 }));

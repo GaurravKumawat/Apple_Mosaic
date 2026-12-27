@@ -3,8 +3,12 @@
  *
  * Takes a cached/downloaded audio file and writes a copy with embedded iTunes
  * metadata: title, artist, album, album artist, year, track number, high-res
- * artwork (attached_pic) and plain lyrics (©lyr). Results are cached on disk
+ * artwork (attached_pic) and plain lyrics (Aclyr). Results are cached on disk
  * keyed by a hash of the track metadata so repeat downloads are instant.
+ *
+ * Bulk jobs can also receive audio fetched by the browser (see
+ * prepareTaggedTrack) when the backend's own egress is blocked by YouTube /
+ * public proxies, as on some PaaS hosts.
  */
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -22,6 +26,9 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const CACHE_DIR = process.env.TAGGED_CACHE_DIR || path.join(ROOT, '.cache', 'tagged');
+const JOBS_DIR = path.join(CACHE_DIR, 'jobs');
+const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const JOB_TTL_MS = 12 * 60 * 60_000;
 const FFMPEG_PATH =
   process.env.FFMPEG_PATH || (ffmpegInstaller?.path && fs.existsSync(ffmpegInstaller.path) ? ffmpegInstaller.path : 'ffmpeg');
 const MAX_CONCURRENT = 2;
@@ -55,6 +62,28 @@ async function usableFile(filePath) {
     return st.isFile() && st.size > 20_000;
   } catch {
     return false;
+  }
+}
+
+function jobDirFor(jobId) {
+  const id = String(jobId || '');
+  if (!JOB_ID_RE.test(id)) throw new Error('Invalid bulk job id');
+  return path.join(JOBS_DIR, id);
+}
+
+async function sweepStaleJobs() {
+  try {
+    await fsp.mkdir(JOBS_DIR, { recursive: true });
+    const entries = await fsp.readdir(JOBS_DIR, { withFileTypes: true });
+    const cutoff = Date.now() - JOB_TTL_MS;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(JOBS_DIR, entry.name);
+      const st = await fsp.stat(dir).catch(() => null);
+      if (st && st.mtimeMs < cutoff) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch {
+    /* ignore cleanup failures */
   }
 }
 
@@ -160,12 +189,7 @@ function taggedFilename({ trackNo, artists, title }) {
   return `${base}.m4a`;
 }
 
-/**
- * Resolve (and cache) a fully tagged .m4a for a track payload.
- * @param {{id:string,title?:string,artists?:any[],album?:any,duration?:number,thumbnail?:string}} track
- * @param {{quality?:string}} opts
- */
-export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
+async function buildTaggedTrack(track, { quality = 'standard', baseOverride = null, outPathOverride = '' } = {}) {
   const id = String(track?.id || '');
   if (!/^[\w-]{6,20}$/.test(id)) throw new Error('Invalid track id');
 
@@ -191,7 +215,7 @@ export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
   }).catch(() => null);
 
   const [base, info, lyrics, art] = await Promise.all([
-    getAudioFile(id, quality),
+    baseOverride ? Promise.resolve(baseOverride) : getAudioFile(id, quality),
     albumInfo(rawAlbum?.id, id, title).catch(() => null),
     lyricsPromise,
     artPromise,
@@ -206,38 +230,42 @@ export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
   }
 
   await ensureCacheDir();
-  const sig = crypto
-    .createHash('sha1')
-    .update(
-      JSON.stringify({
-        id,
-        quality,
-        title,
-        artistLine,
-        albumArtist,
-        albumName,
-        year: info?.year || '',
-        trackNo: info?.trackNo || 0,
-        trackTotal: info?.trackTotal || 0,
-        lyrics: lyrics || '',
-        cover: art?.url || (cover ? 'fallback' : ''),
-        base: base.path,
-      }),
-    )
-    .digest('hex')
-    .slice(0, 16);
-  const outPath = path.join(CACHE_DIR, `${id}-${sig}.m4a`);
+  let outPath = outPathOverride;
+  if (!outPath) {
+    const sig = crypto
+      .createHash('sha1')
+      .update(
+        JSON.stringify({
+          id,
+          quality,
+          title,
+          artistLine,
+          albumArtist,
+          albumName,
+          year: info?.year || '',
+          trackNo: info?.trackNo || 0,
+          trackTotal: info?.trackTotal || 0,
+          lyrics: lyrics || '',
+          cover: art?.url || (cover ? 'fallback' : ''),
+          base: base.path,
+        }),
+      )
+      .digest('hex')
+      .slice(0, 16);
+    outPath = path.join(CACHE_DIR, `${id}-${sig}.m4a`);
+  }
   const filename = taggedFilename({ trackNo: info?.trackNo, artists, title });
 
   if (await usableFile(outPath)) return { path: outPath, filename, cached: true };
+  await fsp.mkdir(path.dirname(outPath), { recursive: true });
 
   const token = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 6)}`;
-  const tmpOut = path.join(CACHE_DIR, `${id}-${sig}.${token}.tmp.m4a`);
+  const tmpOut = path.join(path.dirname(outPath), `${id}-${token}.tmp.m4a`);
   let tmpCover = '';
   try {
     const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', base.path];
     if (cover) {
-      tmpCover = path.join(CACHE_DIR, `${id}-${sig}.${token}.cover${cover.ext}`);
+      tmpCover = path.join(path.dirname(outPath), `${id}-${token}.cover${cover.ext}`);
       await fsp.writeFile(tmpCover, cover.buf);
       args.push('-i', tmpCover);
     }
@@ -286,6 +314,90 @@ export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
   } finally {
     fsp.rm(tmpOut, { force: true }).catch(() => {});
     if (tmpCover) fsp.rm(tmpCover, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Resolve (and cache) a fully tagged .m4a for a track payload.
+ * @param {{id:string,title?:string,artists?:any[],album?:any,duration?:number,thumbnail?:string}} track
+ * @param {{quality?:string}} opts
+ */
+export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
+  return buildTaggedTrack(track, { quality });
+}
+
+/**
+ * Tag a track whose audio was fetched by the browser (for hosts where the
+ * backend itself cannot reach YouTube/proxies). Files are stored under a
+ * per-job directory and consumed by the final streaming ZIP request.
+ */
+export async function prepareTaggedTrack(track, audioBuffer, { quality = 'standard', jobId } = {}) {
+  const id = String(track?.id || '');
+  if (!/^[\w-]{6,20}$/.test(id)) throw new Error('Invalid track id');
+  if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 20_000) {
+    throw new Error('Downloaded audio file was empty');
+  }
+  const dir = jobDirFor(jobId);
+  await fsp.mkdir(dir, { recursive: true });
+  await sweepStaleJobs();
+  const basePath = path.join(dir, `${id}.source.m4a`);
+  await fsp.writeFile(basePath, audioBuffer);
+  const outPath = path.join(dir, `${id}.tagged.m4a`);
+  const result = await buildTaggedTrack(track, {
+    quality,
+    baseOverride: { path: basePath, source: 'browser' },
+    outPathOverride: outPath,
+  });
+  await fsp.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ filename: result.filename, savedAt: Date.now() }));
+  // The raw upload is no longer needed once the tagged copy exists.
+  fsp.rm(basePath, { force: true }).catch(() => {});
+  return result;
+}
+
+/** Track ids that were successfully prepared for a bulk job. */
+export async function listPreparedTrackIds(jobId) {
+  const ids = new Set();
+  try {
+    const dir = jobDirFor(jobId);
+    const files = await fsp.readdir(dir);
+    for (const file of files) {
+      const m = file.match(/^([\w-]{6,20})\.json$/);
+      if (m && (await usableFile(path.join(dir, `${m[1]}.tagged.m4a`)))) ids.add(m[1]);
+    }
+  } catch {
+    /* no prepared tracks */
+  }
+  return ids;
+}
+
+/** Look up one browser-prepared, already-tagged track for a bulk job. */
+export async function getPreparedTaggedTrack(jobId, trackId) {
+  try {
+    const id = String(trackId || '');
+    if (!/^[\w-]{6,20}$/.test(id)) return null;
+    const dir = jobDirFor(jobId);
+    const filePath = path.join(dir, `${id}.tagged.m4a`);
+    if (!(await usableFile(filePath))) return null;
+    let filename = `${id}.m4a`;
+    try {
+      const meta = JSON.parse(await fsp.readFile(path.join(dir, `${id}.json`), 'utf8'));
+      if (meta?.filename) filename = String(meta.filename);
+    } catch {
+      /* use fallback filename */
+    }
+    return { path: filePath, filename, cached: true };
+  } catch {
+    return null;
+  }
+}
+
+/** Remove a prepared bulk job's temporary directory. */
+export async function removePreparedJob(jobId) {
+  try {
+    if (!JOB_ID_RE.test(String(jobId || ''))) return;
+    await fsp.rm(path.join(JOBS_DIR, String(jobId)), { recursive: true, force: true });
+  } catch {
+    /* ignore */
   }
 }
 

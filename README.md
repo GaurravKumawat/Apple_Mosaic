@@ -60,7 +60,7 @@ docker compose --profile https up -d --build
 - The same `Dockerfile` works on managed Docker hosts (Railway, Render, Fly.io): set `CORS_ORIGINS` to the Vercel URL, attach a persistent volume/disk at `/app/.cache` to keep cached downloads across deploys, and use the HTTPS URL those platforms provide. A VPS is preferable for bulk ZIP downloads because it has no PaaS request timeout and no idle spin-down.
 - The image bundles Linux `yt-dlp` and `ffmpeg`. Optional YouTube cookies can be mounted at `/app/bin/cookies.txt` (see the commented line in `docker-compose.yml`).
 - Datacenter IPs may be challenged by YouTube more often than a home connection; downloads fall back to the relay chain automatically, and cookies/residential IPs make direct yt-dlp downloads more reliable.
-- On hosts whose egress IP is blocked by YouTube (for example Render's free tier), the browser plays and downloads from the direct Invidious companion candidates using the listener's own connection, with `/api/audio` and `/api/download` as fallbacks. Search falls back to the public YouTube Music search page when the InnerTube search API is blocked. A VPS (or configured cookies) is still recommended when server-side yt-dlp and bulk ZIP downloads must work reliably from the host itself.
+- On hosts whose egress IP is blocked by YouTube (for example Render's free tier), the browser plays and downloads from the direct Invidious companion candidates using the listener's own connection, with `/api/audio` and `/api/download` as fallbacks. Bulk downloads use the same browser connection too: each selected track is fetched by the browser and uploaded one at a time for server-side tagging and ZIP assembly, so bulk jobs work even when the backend itself is blocked. Search falls back to the public YouTube Music search page when the InnerTube search API is blocked.
 
 ### 2. Configure Supabase (accounts + library sync)
 
@@ -137,7 +137,7 @@ Manage saved tracks in **Library → Downloads**: play/shuffle the collection, s
 
 In **Liked Songs**, **Recently Played** and your **user playlists**, press **Select** to enter multi-select mode, tick songs (or **Select All**), then press **Download .m4a (N)** in the floating action bar.
 
-- The server streams a single ZIP (`<list name> - N songs.zip`) containing one `.m4a` per selected track, processed in the background so the browser’s download manager shows progress.
+- The browser fetches each selected track sequentially using the same working path as individual `.m4a` downloads, uploads it one at a time to the server for tagging, then the server streams a single ZIP (`<list name> - N songs.zip`) containing one `.m4a` per selected track. The floating bar shows preparation progress and the pacing countdown; direct server-side fetching remains available for plain API calls when the host can reach YouTube.
 - Every file is tagged for Apple Music compatibility:
   - `title`, `artist`, `album`, `album artist`, `date` (year) and `track` number (from the album details when available),
   - high-resolution Apple Music artwork from the iTunes catalogue embedded directly as the front cover (`attached_pic`, MJPEG),
@@ -145,10 +145,10 @@ In **Liked Songs**, **Recently Played** and your **user playlists**, press **Sel
 - Audio is copied without re-encoding (`-c:a copy`). Tagged files are cached in `.cache/tagged` (override with `TAGGED_CACHE_DIR`), and ffmpeg is bundled through `@ffmpeg-installer/ffmpeg` (override with `FFMPEG_PATH`).
 - Any track that fails is skipped and listed in `Failed downloads.txt` inside the ZIP instead of aborting the whole download.
 - **Gentle randomised pacing**: tracks are processed strictly one at a time with human-like random intervals so bulk jobs don’t trip YouTube / iTunes / LRCLIB rate limits:
-  - between tracks that need network work: a random **8–20 s** gap,
-  - every **5** non-cached tracks: an extra random **30–55 s** cooldown pause,
-  - between already-tagged cached files: a tiny **0.25–0.9 s** jitter (no network is touched).
-  - Pauses abort immediately if the browser cancels the download; all values are configurable with the `BULK_*` environment variables listed below.
+  - between prepared tracks: the server returns a random **8–20 s** gap for the browser to wait before fetching the next song,
+  - every **5** tracks: an extra random **30–55 s** cooldown pause,
+  - final ZIP assembly from prepared tagged files uses a tiny **0.25–0.9 s** jitter (no network is touched).
+  - All values are configurable with the `BULK_*` environment variables listed below.
 
 ## Offline site
 
@@ -197,12 +197,13 @@ bin/yt-dlp.exe          Bundled yt-dlp binary (Windows)
 
 ## API quick reference
 
-In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below except `GET /api/download/:id`, `POST /api/download/bulk` and `GET /api/audio/:id`, which run on the Docker backend. Accounts and library sync are not on this API at all — the frontend calls Supabase Auth (`/auth/v1/*`) and PostgREST (`/rest/v1/user_libraries`) directly. The Express server exposes all `/api` routes for local development and combined hosting.
+In split hosting, Vercel Functions (`api/gateway.mjs`) serve every route below except `GET /api/download/:id`, `POST /api/download/bulk`, `POST /api/download/bulk/prepare` and `GET /api/audio/:id`, which run on the Docker backend. Accounts and library sync are not on this API at all — the frontend calls Supabase Auth (`/auth/v1/*`) and PostgREST (`/rest/v1/user_libraries`) directly. The Express server exposes all `/api` routes for local development and combined hosting.
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/download/:id?title=&artist=&quality=` | Download full `.m4a` (yt-dlp → relay fallback, Range supported, `X-Download-Source` header; `quality=standard\|high\|lossless`) |
-| `POST /api/download/bulk` | Bulk download ZIP of tagged `.m4a` files. Body (JSON or form): `tracks` = array of track objects, `name` = archive/list name, `quality` |
+| `POST /api/download/bulk/prepare?job=&quality=&meta=` | Browser-assisted bulk preparation: raw audio body plus base64url track metadata; tags the track into the job cache and returns the next pacing delay |
+| `POST /api/download/bulk` | Bulk download ZIP of tagged `.m4a` files. Body (JSON or form): `tracks` = array of track objects, `name` = archive/list name, `quality`, optional `job` + `prepErrors` from browser preparation |
 | `GET /api/audio/:id` | Range-aware streaming relay |
 | `GET /api/stream/:id` | Stream candidate list |
 | `GET /api/autoplay/:id` | Endless Autoplay / Continue Playing radio (`{ tracks }`) seeded from a video id (`&hideVideos=1` filters videos) |

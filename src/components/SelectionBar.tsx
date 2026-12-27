@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { CheckCheck, Download, Loader2, X } from 'lucide-react';
-import { startBulkDownload } from '../lib/bulkDownload';
+import { startBulkDownload, type BulkProgress } from '../lib/bulkDownload';
+import { toast } from '../store/ui';
 import type { TrackSelection } from '../hooks/useTrackSelection';
 
 /**
@@ -8,15 +10,69 @@ import type { TrackSelection } from '../hooks/useTrackSelection';
  */
 export function SelectionBar({ selection, label = 'Apple Music' }: { selection: TrackSelection; label?: string }) {
   const { active, selectedTracks, count, allSelected, submitting, setSubmitting, selectAll, finish } = selection;
+  const [progress, setProgress] = useState<BulkProgress | null>(null);
+  const [pacingEnd, setPacingEnd] = useState(0);
+  const [pacingLeft, setPacingLeft] = useState(0);
+
+  useEffect(() => {
+    if (!pacingEnd) return;
+    const tick = () => setPacingLeft(Math.max(0, pacingEnd - Date.now()));
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [pacingEnd]);
+
   if (!active) return null;
 
   const submit = () => {
     if (!count || submitting) return;
     setSubmitting(true);
-    startBulkDownload(selectedTracks, label);
-    // The browser download manager takes over from here; leave selection mode once it has started.
-    window.setTimeout(() => finish(), 4000);
+    setProgress({ phase: 'preparing', done: 0, total: count, index: 1 });
+    setPacingEnd(0);
+    void startBulkDownload(selectedTracks, label, {
+      onProgress: (p) => {
+        setProgress(p);
+        if (p.phase === 'pacing' && p.waitMs) {
+          setPacingEnd(Date.now() + p.waitMs);
+          setPacingLeft(p.waitMs);
+        } else {
+          setPacingEnd(0);
+        }
+      },
+    })
+      .then((ok) => {
+        if (!ok) {
+          setSubmitting(false);
+          setProgress(null);
+          setPacingEnd(0);
+          return;
+        }
+        setPacingEnd(0);
+        // The browser download manager takes over from here; leave selection mode shortly after.
+        window.setTimeout(() => finish(), 1500);
+      })
+      .catch((err) => {
+        setSubmitting(false);
+        setProgress(null);
+        setPacingEnd(0);
+        const message = err instanceof Error ? err.message : '';
+        toast(message ? `Couldn't start bulk download — ${message}` : `Couldn't start bulk download`, 'alert');
+      });
   };
+
+  let buttonLabel = `Download .m4a${count ? ` (${count})` : ''}`;
+  if (submitting) {
+    if (progress?.phase === 'pacing' && pacingLeft > 0) {
+      const secs = Math.max(0, Math.ceil(pacingLeft / 1000));
+      buttonLabel = `Next in ${secs}s · ${Math.min(progress.index, progress.total)}/${progress.total}`;
+    } else if (progress?.phase === 'zipping') {
+      buttonLabel = 'Starting ZIP…';
+    } else if (progress?.phase === 'preparing') {
+      buttonLabel = `Preparing ${Math.min(progress.index, progress.total)}/${progress.total}…`;
+    } else {
+      buttonLabel = 'Preparing…';
+    }
+  }
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--safe-bottom)+84px)] z-[60] flex justify-center px-3 lg:bottom-[96px]">
@@ -29,7 +85,8 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
           type="button"
           aria-label="Exit selection"
           onClick={finish}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/[0.1] hover:text-white active:scale-90"
+          disabled={submitting}
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/[0.1] hover:text-white active:scale-90 disabled:pointer-events-none disabled:opacity-40"
         >
           <X className="h-[18px] w-[18px]" />
         </button>
@@ -40,7 +97,8 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
         <button
           type="button"
           onClick={selectAll}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/[0.1] hover:text-white active:scale-95 sm:px-3"
+          disabled={submitting}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/[0.1] hover:text-white active:scale-95 disabled:pointer-events-none disabled:opacity-40 sm:px-3"
         >
           <CheckCheck className="h-[15px] w-[15px]" />
           <span className="hidden sm:inline">{allSelected ? 'Deselect All' : 'Select All'}</span>
@@ -54,7 +112,7 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
           className="btn-primary h-9 shrink-0 gap-1.5 whitespace-nowrap px-3.5 text-[13px] disabled:pointer-events-none disabled:opacity-40 sm:px-4 sm:text-[13.5px]"
         >
           {submitting ? <Loader2 className="h-[15px] w-[15px] animate-spin" /> : <Download className="h-[15px] w-[15px]" />}
-          <span>{submitting ? 'Preparing…' : `Download .m4a${count ? ` (${count})` : ''}`}</span>
+          <span className="tabular-nums">{buttonLabel}</span>
         </button>
       </div>
     </div>
