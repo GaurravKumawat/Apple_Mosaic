@@ -126,6 +126,8 @@ interface CrossfadeState {
   raf: number;
   finishTimer: number;
   token: number;
+  /** Muted native deck of the incoming track; becomes active at blend end. */
+  handoff: HTMLAudioElement | null;
   onIncomingError: () => void;
   onIncomingEnded: () => void;
 }
@@ -140,6 +142,9 @@ let spareAudio: HTMLAudioElement | null = audioDeckB;
 for (const deck of [audioDeckA, audioDeckB]) {
   if (!deck) continue;
   deck.preload = 'auto';
+  // CORS mode is required if this native deck is later attached to Web Audio
+  // for a foreground crossfade. Playback otherwise stays native.
+  deck.crossOrigin = 'anonymous';
   deck.volume = initial.volume;
   deck.muted = initial.muted;
 }
@@ -606,6 +611,28 @@ function hardStopDeck(el: HTMLAudioElement | null) {
   if (!webAudioReady || !deckGains.has(el)) el.volume = 0;
 }
 
+function disconnectGraphDeck(el: HTMLAudioElement | null) {
+  if (!el) return;
+  const gain = deckGains.get(el);
+  if (!gain) return;
+  try {
+    gain.disconnect();
+  } catch {
+    /* ignore */
+  }
+  deckGains.delete(el);
+}
+
+function createNativeDeck() {
+  const deck = new Audio();
+  deck.preload = 'auto';
+  deck.crossOrigin = 'anonymous';
+  deck.volume = initial.volume;
+  deck.muted = initial.muted;
+  wireDeck(deck);
+  return deck;
+}
+
 function resetPreloadState() {
   preloadDeckToken = -1;
   preloadDeckTrackId = '';
@@ -648,7 +675,7 @@ function tickCrossfade() {
   const g = equalPowerAt(p);
   xf.gainOut = g.out;
   xf.gainIn = g.in;
-  if (!webAudioReady) applyVolume();
+  if (!webAudioReady || !deckGains.has(xf.outgoing) || !deckGains.has(xf.incoming)) applyVolume();
   if (p >= 1) {
     finishCrossfade();
     return;
@@ -669,14 +696,37 @@ function finishCrossfade() {
 
   const outgoing = xf.outgoing;
   const incoming = xf.incoming;
+  const handoff = xf.handoff;
+  const useHandoff = !!handoff && !handoff.error && !handoff.ended && !handoff.paused && !!handoff.getAttribute('src');
   const nextTrack = usePlayerStore.getState().queue[xf.nextIndex] || null;
+  const incomingTime = Math.max(0, Number.isFinite(incoming.currentTime) ? incoming.currentTime : 0);
 
-  audio = incoming;
-  spareAudio = outgoing;
-  hardStopDeck(outgoing);
-  if (webAudioReady && audioCtx) {
-    setNodeGain(deckGains.get(outgoing), 0);
-    setNodeGain(deckGains.get(incoming), 1);
+  if (useHandoff && handoff) {
+    // Hand back to a plain native audio element so background/locked-screen
+    // playback behaves exactly like the original engine.
+    const handoffTime = Number.isFinite(handoff.currentTime) ? handoff.currentTime : 0;
+    if (Math.abs(handoffTime - incomingTime) > 0.18) {
+      try {
+        handoff.currentTime = incomingTime;
+      } catch {
+        /* ignore */
+      }
+    }
+    audio = handoff;
+    spareAudio = createNativeDeck();
+    handoff.muted = false;
+    if (handoff.paused) void handoff.play().catch(() => {});
+    hardStopDeck(outgoing);
+    hardStopDeck(incoming);
+    disconnectGraphDeck(outgoing);
+    disconnectGraphDeck(incoming);
+  } else {
+    // Fallback: keep the incoming graphed deck playing if native handoff failed.
+    audio = incoming;
+    spareAudio = createNativeDeck();
+    hardStopDeck(outgoing);
+    disconnectGraphDeck(outgoing);
+    if (webAudioReady && audioCtx) setNodeGain(deckGains.get(incoming), 1);
   }
   mixGain = 1;
   fadingOut = false;
@@ -700,11 +750,13 @@ function finishCrossfade() {
   crossfadeFailedForLoad = -1;
   plannedNext = null;
 
+  const activeDeck = audio;
+  const activeTime = activeDeck && Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : incomingTime;
   const duration = nextTrack
     ? nextTrack.duration > 0
       ? nextTrack.duration
-      : Number.isFinite(incoming.duration) && incoming.duration > 0
-        ? incoming.duration
+      : activeDeck && Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
+        ? activeDeck.duration
         : 0
     : 0;
   usePlayerStore.setState({
@@ -714,7 +766,7 @@ function finishCrossfade() {
     isBuffering: false,
     isCrossfading: false,
     error: null,
-    progress: Math.max(0, Number.isFinite(incoming.currentTime) ? incoming.currentTime : 0),
+    progress: Math.max(0, activeTime),
     duration,
   });
   if (nextTrack) setMediaMetadata(nextTrack);
@@ -736,6 +788,7 @@ function cancelCrossfade() {
     clearCrossfadeFinishTimer(xf);
     xf.incoming.removeEventListener('error', xf.onIncomingError);
     xf.incoming.removeEventListener('ended', xf.onIncomingEnded);
+    if (xf.handoff) hardStopDeck(xf.handoff);
     hardStopDeck(xf.incoming);
   } else if (prep) {
     hardStopDeck(prep.incoming);
@@ -755,6 +808,7 @@ function abortCrossfadeToOutgoing() {
   clearCrossfadeFinishTimer(xf);
   xf.incoming.removeEventListener('error', xf.onIncomingError);
   xf.incoming.removeEventListener('ended', xf.onIncomingEnded);
+  if (xf.handoff) hardStopDeck(xf.handoff);
   hardStopDeck(xf.incoming);
   resetPreloadState();
   crossfadeFailedForLoad = loadToken;
@@ -963,10 +1017,15 @@ async function beginCrossfade(nextIndex: number) {
   if (!st0.spatialMix || !st0.isPlaying) return;
   const nextTrack = st0.queue[nextIndex];
   if (!nextTrack) return;
-  ensureAudioGraph();
   const outgoing = audio;
   const incoming = spareAudio;
-  if (webAudioReady && !deckGains.has(outgoing)) return;
+  // Normal playback stays on native audio; Web Audio is only engaged for the
+  // foreground blend (both decks need to be graph sources to fade smoothly).
+  ensureAudioGraph();
+  if (webAudioReady) {
+    attachDeckToGraph(outgoing, 1);
+    attachDeckToGraph(incoming, 0);
+  }
   const token = loadToken;
   const seq = ++crossfadePrepSeq;
   crossfadePreparing = { seq, incoming };
@@ -1033,6 +1092,19 @@ async function beginCrossfade(nextIndex: number) {
   const targetMs = crossfadeDurationMs(nextTrack);
   const fadeMs = Math.max(250, Math.min(targetMs + 350, remaining * 1000));
   resetPreloadState();
+  // A muted native copy of the incoming track pre-buffers during the fade and
+  // becomes the active deck afterwards, so normal/background playback never
+  // stays dependent on Web Audio.
+  const handoff = createNativeDeck();
+  handoff.muted = true;
+  handoff.volume = 0;
+  try {
+    handoff.src = incoming.currentSrc || cands[chosen].url;
+    handoff.load();
+    void handoff.play().catch(() => {});
+  } catch {
+    /* fallback to the graphed deck at finish */
+  }
   const onIncomingError = () => {
     if (crossfade && crossfade.incoming === incoming) abortCrossfadeToOutgoing();
   };
@@ -1060,6 +1132,7 @@ async function beginCrossfade(nextIndex: number) {
     raf: 0,
     finishTimer: 0,
     token,
+    handoff,
     onIncomingError,
     onIncomingEnded,
   };
@@ -1239,7 +1312,7 @@ async function allCandidatesFailed(token: number) {
 }
 
 async function loadAndPlay(resumeAt = 0) {
-  ensureAudioGraph();
+  configurePlaybackAudioSession();
   cancelCrossfade();
   invalidatePreload();
   plannedNext = null;
@@ -1424,10 +1497,10 @@ function wireDeck(el: HTMLAudioElement) {
       s.spatialMix &&
       s.isPlaying &&
       remaining > 0.12 &&
+      !(typeof document !== 'undefined' && document.hidden) &&
       !crossfade &&
       !crossfadePreparing &&
-      crossfadeFailedForLoad !== loadToken &&
-      (!webAudioReady || deckGains.has(el))
+      crossfadeFailedForLoad !== loadToken
     ) {
       const ni = resolveNextIndex(s);
       if (ni != null) {
@@ -1511,30 +1584,21 @@ function resumeWebAudioIfNeeded() {
   if (String(ctx.state) !== 'running') void ctx.resume().catch(() => {});
 }
 
-function attachActiveNativeDeckToGraph() {
-  if (!webAudioReady || !audio || deckGains.has(audio)) return;
-  if (!audio.getAttribute('src')) return;
-  if (attachDeckToGraph(audio, 1)) applyVolume();
-}
-
 /**
- * iOS suspends Web Audio when Safari is backgrounded or the screen locks,
- * while a plain HTMLAudioElement keeps playing. Swap the active track onto a
- * fresh native deck before backgrounding and re-attach it to the Web Audio
- * graph when the page returns to the foreground.
+ * Keep active playback on a native HTMLAudioElement when the page is hidden
+ * (iOS suspends Web Audio in the background, while native audio keeps going).
+ * Normal playback and completed crossfades already use native decks, so this
+ * is only needed if the foreground graphed deck was active (e.g. mid-cancel).
  */
 function swapActiveDeckToNativeForBackground() {
-  if (!isIOSAudio() || !webAudioReady || !audio || !deckGains.has(audio)) return;
+  if (!webAudioReady || !audio || !deckGains.has(audio)) return;
   const old = audio;
   const src = old.currentSrc || old.getAttribute('src') || '';
   if (!src) return;
   const wasPlaying = !old.paused && !old.ended;
   const at = Number.isFinite(old.currentTime) ? old.currentTime : 0;
 
-  const replacement = new Audio();
-  replacement.preload = 'auto';
-  replacement.crossOrigin = 'anonymous';
-  wireDeck(replacement);
+  const replacement = createNativeDeck();
 
   const oldSpare = spareAudio && spareAudio !== old ? spareAudio : null;
   crossfadePrepSeq++;
@@ -1547,6 +1611,7 @@ function swapActiveDeckToNativeForBackground() {
   if (oldSpare) {
     hardStopDeck(oldSpare);
     spareAudio = oldSpare;
+    disconnectGraphDeck(old);
   } else {
     spareAudio = old;
   }
@@ -1593,15 +1658,18 @@ if (typeof document !== 'undefined') {
       // Finish any rAF-driven fallback fade immediately so background audio
       // never stays at zero gain.
       if (pendingFadeFinish) pendingFadeFinish();
-      if (isIOSAudio()) {
-        if (crossfade) finishCrossfade();
-        else if (crossfadePreparing) cancelCrossfade();
-        swapActiveDeckToNativeForBackground();
+      if (crossfade) {
+        // Complete an in-flight blend onto the already-buffered native handoff
+        // deck; if paused, just cancel and stay on the paused outgoing track.
+        if (crossfade.pausedAt || !usePlayerStore.getState().isPlaying) cancelCrossfade();
+        else finishCrossfade();
+      } else if (crossfadePreparing) {
+        cancelCrossfade();
       }
+      swapActiveDeckToNativeForBackground();
       return;
     }
     resumeWebAudioIfNeeded();
-    attachActiveNativeDeckToGraph();
     if (crossfade && !crossfade.raf && !crossfade.pausedAt) {
       crossfade.raf = requestAnimationFrame(tickCrossfade);
       scheduleCrossfadeFinishTimer(crossfade);
@@ -1705,7 +1773,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   play: () => {
     configurePlaybackAudioSession();
-    ensureAudioGraph();
     const st = get();
     const cur = currentOf(st);
     if (!cur || !audio) return;
@@ -1723,6 +1790,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       const outgoingPlay = xf.outgoing.play();
       const incomingPlay = xf.incoming.play();
+      if (xf.handoff && xf.handoff.paused) void xf.handoff.play().catch(() => {});
       if (outgoingPlay && typeof outgoingPlay.catch === 'function') {
         outgoingPlay.catch((err: any) => {
           if (err?.name === 'NotAllowedError') set({ isPlaying: false });
@@ -1774,6 +1842,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       xf.outgoing.pause();
       xf.incoming.pause();
+      xf.handoff?.pause();
       set({ isPlaying: false });
       syncMediaSessionState(false);
       schedulePersist();
