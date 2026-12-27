@@ -15,6 +15,9 @@ interface DragState {
   moved: boolean;
 }
 
+/** Drag distance (px) that brings the Now Playing preview fully into view. */
+const PULL_DISTANCE = 520;
+
 /**
  * Mobile now-playing pill: a floating frosted-glass capsule above the page.
  * Tap or swipe UP to open the full Now Playing tray with a springy transition.
@@ -41,7 +44,19 @@ export function MiniPlayer() {
   const pct = Math.max(0, Math.min(100, (progress / max) * 100));
   const busy = isLoading || isBuffering;
 
-  const open = () => setFullscreen(true, 'now');
+  const open = () => {
+    useUIStore.getState().setNowPlayingPull(0);
+    setFullscreen(true, 'now');
+  };
+
+  const suppressClick = () => {
+    const suppress = (ev: MouseEvent) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+    window.addEventListener('click', suppress, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener('click', suppress, { capture: true }), 80);
+  };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (fullscreen) return;
@@ -68,6 +83,8 @@ export function MiniPlayer() {
     d.dy = raw < 0 ? raw : raw * 0.18;
     if (Math.abs(raw) > 6) d.moved = true;
     setDragY(d.dy);
+    // Reveal the full Now Playing sheet from the bottom in step with the drag.
+    useUIStore.getState().setNowPlayingPull(d.dy < 0 ? -d.dy / PULL_DISTANCE : 0);
   };
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
@@ -82,32 +99,40 @@ export function MiniPlayer() {
     setDragY(0);
     // Swipe up (distance or fling) opens the tray.
     if (d.dy < -46 || (d.velocity < -0.45 && d.dy < -12)) {
-      open();
-    } else if (d.moved) {
-      // Suppress the ensuing click after a cancelled drag.
-      const suppress = (ev: MouseEvent) => {
-        ev.stopPropagation();
-        ev.preventDefault();
-      };
-      window.addEventListener('click', suppress, { capture: true, once: true });
-      window.setTimeout(() => window.removeEventListener('click', suppress, { capture: true }), 80);
+      // Keep the current pull progress so the sheet continues from where it is.
+      useUIStore.getState().setNowPlayingPull(Math.min(1, Math.max(0, -d.dy) / PULL_DISTANCE));
+      setFullscreen(true, 'now');
+    } else {
+      useUIStore.getState().setNowPlayingPull(0);
+      if (d.moved) suppressClick();
     }
+  };
+  const onPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    setDragY(0);
+    useUIStore.getState().setNowPlayingPull(0);
+    if (d?.moved) suppressClick();
   };
 
   const hidden = fullscreen;
   const translate = hidden ? 'calc(100% + 28px)' : `${dragY}px`;
-  const opacity = hidden ? 0 : Math.max(0.35, 1 - Math.abs(dragY) / 260);
 
   return (
     <div
       className={cn(
-        'fixed inset-x-2.5 bottom-[max(var(--safe-bottom),10px)] z-40 transition-[transform,opacity] duration-300 lg:hidden',
+        'fixed inset-x-2.5 bottom-[max(var(--safe-bottom),10px)] z-40 select-none lg:hidden',
         hidden && 'pointer-events-none',
       )}
       style={{
         transform: `translateY(${translate})`,
-        opacity,
-        transition: dragging || hidden ? 'none' : 'transform 440ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 260ms ease',
+        transition: dragging || hidden ? 'none' : 'transform 440ms cubic-bezier(0.22, 1.12, 0.36, 1)',
       }}
     >
       <div
@@ -127,8 +152,8 @@ export function MiniPlayer() {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        className="ios-glass relative flex h-[62px] touch-none cursor-pointer items-center gap-2.5 overflow-hidden rounded-full px-2.5 shadow-[0_16px_44px_rgba(0,0,0,0.5)]"
+        onPointerCancel={onPointerCancel}
+        className="ios-glass relative flex h-[62px] touch-none select-none cursor-pointer items-center gap-2.5 overflow-hidden rounded-full px-2.5 shadow-[0_16px_44px_rgba(0,0,0,0.5)]"
         style={{
           transform: dragging ? `scale(${1 + Math.min(0.025, Math.abs(Math.min(0, dragY)) / 2200)})` : undefined,
           transition: dragging ? 'none' : 'transform 380ms cubic-bezier(0.22, 1.12, 0.36, 1)',

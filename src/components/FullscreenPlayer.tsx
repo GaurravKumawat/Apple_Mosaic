@@ -48,11 +48,28 @@ export function FullscreenPlayer() {
   const [closing, setClosing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dragY, setDragY] = useState(0);
+  const [previewMounted, setPreviewMounted] = useState(false);
   const dragRef = useRef<DragState | null>(null);
+  const pull = useUIStore((s) => s.nowPlayingPull);
 
   const query = useMemo(() => (track ? artworkQueryForTrack(track) : null), [track]);
   const { src: artUrl } = useArtwork(query, imgUrl(track?.thumbnail) || '', fullscreen);
   const palette = usePalette(artUrl, track?.title || '');
+
+  // Keep the preview mounted briefly while a cancelled swipe slides back down.
+  useEffect(() => {
+    if (fullscreen) {
+      setPreviewMounted(false);
+      return;
+    }
+    if (pull > 0) {
+      setPreviewMounted(true);
+      return;
+    }
+    if (!previewMounted) return;
+    const t = window.setTimeout(() => setPreviewMounted(false), 320);
+    return () => window.clearTimeout(t);
+  }, [fullscreen, pull, previewMounted]);
 
   // Enter animation (double rAF so the off-screen start style is painted first).
   useEffect(() => {
@@ -62,6 +79,7 @@ export function FullscreenPlayer() {
       setDragging(false);
       setDragY(0);
       dragRef.current = null;
+      useUIStore.getState().setNowPlayingPull(0);
       return;
     }
     setClosing(false);
@@ -70,7 +88,10 @@ export function FullscreenPlayer() {
     dragRef.current = null;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => setEntered(true));
+      raf2 = requestAnimationFrame(() => {
+        useUIStore.getState().setNowPlayingPull(0);
+        setEntered(true);
+      });
     });
     return () => {
       cancelAnimationFrame(raf1);
@@ -92,7 +113,7 @@ export function FullscreenPlayer() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const ui = useUIStore.getState();
-      if (ui.trayTrack || ui.menu) return;
+      if (ui.trayTrack || ui.menu || ui.confirmDialog) return;
       close();
     };
     window.addEventListener('keydown', onKey);
@@ -144,21 +165,31 @@ export function FullscreenPlayer() {
     onPointerCancel: onDragEnd,
   };
 
-  if (!fullscreen || !track) return null;
+  const previewing = !fullscreen && (previewMounted || pull > 0);
+  if (!track || (!fullscreen && !previewing)) return null;
 
   const st = usePlayerStore.getState();
   const max = duration || track.duration || 0;
   const busy = isLoading || isBuffering;
   const [pr, pg, pb] = palette.base;
   const [dr, dg, db] = palette.dark;
-
+  const preview = Math.max(0, Math.min(1, pull));
   const sheetStyle: React.CSSProperties = {
-    transform: closing ? 'translateY(100%)' : !entered ? 'translateY(100%)' : `translateY(${dragY}px)`,
-    transition: dragging
-      ? 'none'
-      : closing
-        ? 'transform 300ms cubic-bezier(0.32, 0.72, 0, 1)'
-        : 'transform 560ms cubic-bezier(0.22, 1.1, 0.36, 1)',
+    transform: closing
+      ? 'translateY(100%)'
+      : fullscreen && entered
+        ? `translateY(${dragY}px)`
+        : `translateY(${(1 - preview) * 100}%)`,
+    transition:
+      fullscreen && dragging
+        ? 'none'
+        : closing
+          ? 'transform 300ms cubic-bezier(0.32, 0.72, 0, 1)'
+          : fullscreen
+            ? 'transform 560ms cubic-bezier(0.22, 1.1, 0.36, 1)'
+            : preview > 0
+              ? 'none'
+              : 'transform 300ms cubic-bezier(0.32, 0.72, 0, 1)',
     willChange: 'transform',
   };
 
@@ -166,7 +197,10 @@ export function FullscreenPlayer() {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[80] select-none overflow-hidden bg-[#141416] text-white shadow-[0_-24px_80px_rgba(0,0,0,0.55)] lg:hidden"
+      className={cn(
+        'fixed inset-0 z-[80] select-none overflow-hidden bg-[#141416] text-white shadow-[0_-24px_80px_rgba(0,0,0,0.55)] lg:hidden',
+        !fullscreen && 'pointer-events-none',
+      )}
       style={sheetStyle}
       role="dialog"
       aria-modal="true"

@@ -632,6 +632,17 @@ input[type='search']::-webkit-search-cancel-button {
   display: none;
 }
 
+/* iOS Safari auto-zooms the page when a focused text field is under 16px.
+   Keep every editable field at 16px on phones/tablets so tapping Search (or
+   any other input) never magnifies the page; desktop sizing is unchanged. */
+@media (max-width: 1023px) {
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='file']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
 :focus-visible {
   outline: 2px solid rgba(255, 255, 255, 0.5);
   outline-offset: 2px;

@@ -8,6 +8,7 @@ import { openMenu, useUIStore } from '../store/ui';
 import { useLibraryStore } from '../store/library';
 import { usePlayerStore } from '../store/player';
 import { navigateTo } from '../lib/nav';
+import { confirmDeletePlaylist } from '../lib/confirm';
 
 export function UserPlaylistCard({ playlist, fixed = false }: { playlist: UserPlaylist; fixed?: boolean; mono?: boolean }) {
   const first = playlist.tracks[0];
@@ -35,8 +36,11 @@ export function UserPlaylistCard({ playlist, fixed = false }: { playlist: UserPl
         label: 'Delete Playlist',
         danger: true,
         onSelect: () => {
-          useLibraryStore.getState().deletePlaylist(playlist.id);
-          navigateTo('/library');
+          void confirmDeletePlaylist(playlist.name).then((ok) => {
+            if (!ok) return;
+            useLibraryStore.getState().deletePlaylist(playlist.id);
+            navigateTo('/library');
+          });
         },
       },
     ]);

@@ -10,6 +10,9 @@ import { useDownloadsStore } from '../store/downloads';
 import { openMenu, useUIStore, type MenuItem } from '../store/ui';
 import { navigateTo } from './nav';
 import { formatTime } from './format';
+import {
+  confirmRemoveDownload, confirmRemoveFromPlaylist, confirmRemoveFromQueue,
+} from './confirm';
 
 const ic = (node: ReactNode) => <span className="[&>svg]:h-[17px] [&>svg]:w-[17px]">{node}</span>;
 
@@ -108,7 +111,12 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuI
     items.push({
       label: 'Remove Offline Download',
       icon: ic(<Trash2 />),
-      onSelect: () => void useDownloadsStore.getState().removeDownload(track.id),
+      danger: true,
+      onSelect: () => {
+        void confirmRemoveDownload(track.title).then((ok) => {
+          if (ok) void useDownloadsStore.getState().removeDownload(track.id);
+        });
+      },
     });
   } else {
     items.push({
@@ -139,12 +147,22 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuI
   }
 
   if (opts.onRemove) {
+    const removeLabel = opts.removeLabel || 'Remove from Playlist';
     items.push({ separator: true });
     items.push({
-      label: opts.removeLabel || 'Remove from Playlist',
+      label: removeLabel,
       icon: ic(<Trash2 />),
       danger: true,
-      onSelect: opts.onRemove,
+      onSelect: () => {
+        const ask = /queue/i.test(removeLabel)
+          ? confirmRemoveFromQueue(track.title)
+          : /download|offline/i.test(removeLabel)
+            ? confirmRemoveDownload(track.title)
+            : confirmRemoveFromPlaylist(track.title);
+        void ask.then((ok) => {
+          if (ok) opts.onRemove?.();
+        });
+      },
     });
   }
 

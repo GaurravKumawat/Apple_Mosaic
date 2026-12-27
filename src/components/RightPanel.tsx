@@ -6,6 +6,7 @@ import { LyricsView } from './LyricsView';
 import { artworkQueryForTrack } from '../lib/artwork';
 import { artistNames, cn, formatDurationLong, formatTime } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
+import { confirmClearQueue, confirmRemoveFromQueue } from '../lib/confirm';
 import { useQueueReorder } from '../hooks/useQueueReorder';
 import { useCurrentTrack, usePlayerStore } from '../store/player';
 import { useUIStore } from '../store/ui';
@@ -170,7 +171,9 @@ export function RightPanel() {
                         aria-label={`Remove ${t.title} from queue`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          st.removeFromQueue(i);
+                          void confirmRemoveFromQueue(t.title).then((ok) => {
+                            if (ok) usePlayerStore.getState().removeFromQueue(i);
+                          });
                         }}
                         className="hidden h-7 w-6 shrink-0 place-items-center rounded-full text-white/40 hover:bg-white/10 hover:text-white group-hover:grid"
                       >
@@ -202,7 +205,11 @@ export function RightPanel() {
               </span>
               <button
                 type="button"
-                onClick={() => st.clearUpcoming()}
+                onClick={() => {
+                  void confirmClearQueue().then((ok) => {
+                    if (ok) usePlayerStore.getState().clearUpcoming();
+                  });
+                }}
                 disabled={index >= queue.length - 1}
                 className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-[12px] font-medium text-white/55 transition-colors hover:bg-white/[0.07] hover:text-white disabled:pointer-events-none disabled:opacity-30"
               >

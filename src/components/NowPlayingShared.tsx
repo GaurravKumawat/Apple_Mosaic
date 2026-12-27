@@ -10,6 +10,7 @@ import { SeekBar } from './SeekBar';
 import { artworkQueryForTrack } from '../lib/artwork';
 import { artistNames, cn, formatTime } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
+import { confirmClearQueue } from '../lib/confirm';
 import { useQueueReorder, type QueueHandleProps } from '../hooks/useQueueReorder';
 import { useLibraryStore } from '../store/library';
 import { usePlayerStore } from '../store/player';
@@ -439,6 +440,9 @@ function QueueRow({
   );
 }
 
+type AutoQueueItem = { track: Track; index: number };
+type QueueReorder = ReturnType<typeof useQueueReorder<AutoQueueItem>>;
+
 function AutoplayRows({
   items,
   autoplay,
@@ -446,19 +450,29 @@ function AutoplayRows({
   onPlay,
   onMore,
   onEnable,
+  reorder,
 }: {
-  items: { track: Track; index: number }[];
+  items: AutoQueueItem[];
   autoplay: boolean;
   autoLoading: boolean;
   onPlay: (index: number) => void;
   onMore: (track: Track, index: number, e: React.MouseEvent) => void;
   onEnable: () => void;
+  reorder: QueueReorder;
 }) {
   if (items.length) {
     return (
       <div>
-        {items.map(({ track, index }) => (
-          <QueueRow key={`${track.id}-${index}`} track={track} onPlay={() => onPlay(index)} onMore={(e) => onMore(track, index, e)} />
+        {items.map(({ track, index }, pos) => (
+          <QueueRow
+            key={`${track.id}-${index}`}
+            track={track}
+            dragging={reorder.isDragging(pos)}
+            rowStyle={reorder.rowStyle(pos)}
+            handleProps={items.length > 1 ? reorder.handleProps(pos) : undefined}
+            onPlay={() => onPlay(index)}
+            onMore={(e) => onMore(track, index, e)}
+          />
         ))}
       </div>
     );
@@ -519,6 +533,11 @@ export function UpNextList({
     (from, to) => usePlayerStore.getState().moveInQueue(index + 1 + from, index + 1 + to),
     { scrollerRef: scrollRef },
   );
+  const autoReorder = useQueueReorder(
+    autoTracks,
+    (from, to) => usePlayerStore.getState().moveInQueue(autoFrom + from, autoFrom + to),
+    { scrollerRef: scrollRef, canDrag: () => autoTracks.length > 1 },
+  );
 
   const addSongs = () => {
     if (variant === 'mobile') useUIStore.getState().setFullscreen(false, 'now');
@@ -546,7 +565,11 @@ export function UpNextList({
                 <h2 className="text-[20px] font-bold tracking-[-0.015em] text-white">Queue</h2>
                 <button
                   type="button"
-                  onClick={() => st.clearUpcoming()}
+                  onClick={() => {
+                    void confirmClearQueue().then((ok) => {
+                      if (ok) usePlayerStore.getState().clearUpcoming();
+                    });
+                  }}
                   className="text-[15px] font-medium text-white/60 transition-colors hover:text-white active:text-white"
                 >
                   Clear
@@ -580,7 +603,7 @@ export function UpNextList({
                 <InfinityIcon className="h-[18px] w-[18px]" strokeWidth={2.2} />
                 AutoPlay
               </div>
-              <p className="mt-0.5 text-[13px] text-white/50">Similar music will keep playing</p>
+              <p className="mt-0.5 text-[13px] text-white/50">Similar music will keep playing · drag the handle to reorder</p>
             </div>
             <AutoplayRows
               items={autoTracks}
@@ -589,13 +612,14 @@ export function UpNextList({
               onPlay={(i) => st.jumpTo(i)}
               onMore={onAutoMore}
               onEnable={() => st.toggleAutoplay()}
+              reorder={autoReorder}
             />
           </>
         ) : (
           <>
             <div className="px-0.5 pb-1">
               <h2 className="text-[20px] font-bold tracking-[-0.015em] text-white">Continue Playing</h2>
-              <p className="mt-0.5 text-[14.5px] text-white/55">AutoPlaying similar music</p>
+              <p className="mt-0.5 text-[14.5px] text-white/55">AutoPlaying similar music · drag the handle to reorder</p>
             </div>
             <AutoplayRows
               items={autoTracks}
@@ -604,6 +628,7 @@ export function UpNextList({
               onPlay={(i) => st.jumpTo(i)}
               onMore={onAutoMore}
               onEnable={() => st.toggleAutoplay()}
+              reorder={autoReorder}
             />
           </>
         )}

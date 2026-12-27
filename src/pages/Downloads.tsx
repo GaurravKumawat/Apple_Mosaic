@@ -8,6 +8,7 @@ import { useDownloadsStore, type OfflineTrack } from '../store/downloads';
 import { usePlayerStore } from '../store/player';
 import { artistNames, cn, formatBytes, formatDurationLong, formatTime, pluralize } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
+import { confirmRemoveDownload } from '../lib/confirm';
 import type { PlayContext, Track } from '../types';
 
 function DownloadRow({
@@ -90,7 +91,9 @@ function DownloadRow({
         title="Remove download"
         onClick={(e) => {
           e.stopPropagation();
-          void useDownloadsStore.getState().removeDownload(track.id);
+          void confirmRemoveDownload(track.title).then((ok) => {
+            if (ok) void useDownloadsStore.getState().removeDownload(track.id);
+          });
         }}
         className="hidden h-7 w-7 shrink-0 place-items-center rounded-full text-white/40 hover:bg-white/10 hover:text-white min-[480px]:grid"
       >

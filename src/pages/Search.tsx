@@ -13,6 +13,7 @@ import { Skeleton, ErrorState, EmptyState } from '../components/Skeleton';
 import { useLibraryStore } from '../store/library';
 import { useSettingsStore } from '../store/settings';
 import { trackMediaLabel } from '../lib/format';
+import { confirmClearSearch, confirmRemoveRecentSearch } from '../lib/confirm';
 import type { RecentSearchHighlight } from '../types';
 
 function RecentSearchCard({ query, highlight }: { query: string; highlight?: RecentSearchHighlight }) {
@@ -51,7 +52,11 @@ function RecentSearchCard({ query, highlight }: { query: string; highlight?: Rec
       <button
         type="button"
         aria-label={`Remove ${query} from recent searches`}
-        onClick={() => useLibraryStore.getState().removeSearch(query)}
+        onClick={() => {
+          void confirmRemoveRecentSearch(query).then((ok) => {
+            if (ok) useLibraryStore.getState().removeSearch(query);
+          });
+        }}
         className="absolute right-2.5 top-2.5 grid h-6 w-6 place-items-center rounded-full bg-white/[0.06] text-white/45 opacity-0 transition-all hover:bg-white/15 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
@@ -94,7 +99,11 @@ function SearchLanding() {
             <h2 className="text-[22px] font-bold tracking-[-0.015em] text-white">Recently Searched</h2>
             <button
               type="button"
-              onClick={() => useLibraryStore.getState().clearSearch()}
+              onClick={() => {
+                void confirmClearSearch().then((ok) => {
+                  if (ok) useLibraryStore.getState().clearSearch();
+                });
+              }}
               className="text-[14px] font-medium text-[#0a84ff] transition-opacity hover:opacity-80"
             >
               Clear

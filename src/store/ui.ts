@@ -27,6 +27,18 @@ export interface ToastItem {
   leaving?: boolean;
 }
 
+export interface ConfirmOptions {
+  title: string;
+  message?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+}
+
+export interface ConfirmDialogState extends ConfirmOptions {
+  resolve: (confirmed: boolean) => void;
+}
+
 interface UIState {
   menu: MenuState | null;
   openMenu: (x: number, y: number, items: MenuItem[]) => void;
@@ -45,6 +57,14 @@ interface UIState {
   fullscreen: boolean;
   fullscreenView: 'now' | 'queue' | 'lyrics';
   setFullscreen: (open: boolean, view?: 'now' | 'queue' | 'lyrics') => void;
+  /** 0..1 progress while the mobile mini-player is swiped up to reveal Now Playing. */
+  nowPlayingPull: number;
+  setNowPlayingPull: (progress: number) => void;
+
+  /** Shared confirmation dialog (clear/delete/remove actions, account deletion). */
+  confirmDialog: ConfirmDialogState | null;
+  askConfirm: (options: ConfirmOptions) => Promise<boolean>;
+  resolveConfirm: (confirmed: boolean) => void;
 
   /** Desktop landscape Now Playing overlay (PC). */
   nowPlayingOpen: boolean;
@@ -102,6 +122,22 @@ export const useUIStore = create<UIState>((set, get) => ({
   fullscreen: false,
   fullscreenView: 'now',
   setFullscreen: (open, view = 'now') => set({ fullscreen: open, fullscreenView: view }),
+  nowPlayingPull: 0,
+  setNowPlayingPull: (progress) => set({ nowPlayingPull: Math.max(0, Math.min(1, progress)) }),
+
+  confirmDialog: null,
+  askConfirm: (options) =>
+    new Promise<boolean>((resolve) => {
+      const previous = get().confirmDialog;
+      if (previous) previous.resolve(false);
+      set({ confirmDialog: { ...options, resolve } });
+    }),
+  resolveConfirm: (confirmed) => {
+    const current = get().confirmDialog;
+    if (!current) return;
+    set({ confirmDialog: null });
+    current.resolve(confirmed);
+  },
 
   nowPlayingOpen: false,
   setNowPlayingOpen: (open) => set({ nowPlayingOpen: open }),
@@ -132,6 +168,8 @@ export const useUIStore = create<UIState>((set, get) => ({
 
 /** Convenience helpers */
 export const toast = (message: string, icon?: ToastItem['icon']) => useUIStore.getState().toast(message, icon);
+export const confirmAction = (options: ConfirmOptions): Promise<boolean> =>
+  useUIStore.getState().askConfirm(options);
 export const openMenu = (x: number, y: number, items: MenuItem[]) => useUIStore.getState().openMenu(x, y, items);
 export const closeMenu = () => getMenuClose();
 function getMenuClose() {

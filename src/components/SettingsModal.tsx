@@ -15,6 +15,7 @@ import {
   IMAGE_CACHE_EVENT, clearImageCache, getImageCacheStats, type ImageCacheStats,
 } from '../lib/imageCache';
 import { cn, formatBytes, pluralize } from '../lib/format';
+import { confirmClearArtworkCache, confirmClearSiteCache, confirmResetSettings } from '../lib/confirm';
 
 type TabId = 'appearance' | 'content' | 'offline' | 'about';
 
@@ -168,7 +169,11 @@ function AppearanceTab() {
         <div className="border-t border-white/[0.07] pt-3">
           <button
             type="button"
-            onClick={resetSettings}
+            onClick={() => {
+              void confirmResetSettings().then((ok) => {
+                if (ok) resetSettings();
+              });
+            }}
             className="btn-ghost h-8 px-3.5 text-[12.5px]"
           >
             Reset to defaults
@@ -369,10 +374,15 @@ function OfflineTab() {
 
   const onClearSite = async () => {
     if (caching) return;
+    const ok = await confirmClearSiteCache();
+    if (!ok) return;
     await clearSiteCache();
   };
 
   const onClearImages = async () => {
+    if (clearing) return;
+    const ok = await confirmClearArtworkCache();
+    if (!ok) return;
     setClearing(true);
     try {
       await clearImageCache();
@@ -609,7 +619,9 @@ export function SettingsModal() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key !== 'Escape') return;
+      if (useUIStore.getState().confirmDialog) return;
+      close();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

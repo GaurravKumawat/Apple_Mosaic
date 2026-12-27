@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Lock, LogOut, Mail, ShieldCheck, User, X,
+  AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, Loader2, Lock, LogOut, Mail, ShieldCheck, Trash2, User, X,
   type LucideIcon,
 } from 'lucide-react';
 import { useUIStore } from '../store/ui';
 import { useAuthStore } from '../store/auth';
 import { accountDisplayName, accountInitial } from '../lib/user';
+import { confirmDeleteAccount } from '../lib/confirm';
 import { cn } from '../lib/format';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -48,6 +49,7 @@ export function AuthModal() {
   const signIn = useAuthStore((s) => s.signIn);
   const signUp = useAuthStore((s) => s.signUp);
   const signOut = useAuthStore((s) => s.signOut);
+  const deleteAccount = useAuthStore((s) => s.deleteAccount);
   const clearError = useAuthStore((s) => s.clearError);
 
   const [name, setName] = useState('');
@@ -55,22 +57,42 @@ export function AuthModal() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [deleteStep, setDeleteStep] = useState<'idle' | 'email'>('idle');
+  const [deleteEmail, setDeleteEmail] = useState('');
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setDeleteStep('idle');
+      setDeleteEmail('');
+      setDeleteError('');
+      return;
+    }
     clearError();
     setLocalError('');
     setShowPassword(false);
+    setDeleteStep('idle');
+    setDeleteEmail('');
+    setDeleteError('');
   }, [open, mode, clearError]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeAuth();
+      if (e.key !== 'Escape') return;
+      if (useUIStore.getState().confirmDialog) return;
+      if (deleteStep === 'email') {
+        setDeleteStep('idle');
+        setDeleteEmail('');
+        setDeleteError('');
+        clearError();
+        return;
+      }
+      closeAuth();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, closeAuth]);
+  }, [open, closeAuth, deleteStep, clearError]);
 
   useEffect(() => {
     if (open && user) {
@@ -137,12 +159,56 @@ export function AuthModal() {
     closeAuth();
   };
 
+  const startDelete = async () => {
+    if (!user || busy) return;
+    clearError();
+    setDeleteError('');
+    const ok = await confirmDeleteAccount(user.email);
+    if (!ok) return;
+    setDeleteEmail('');
+    setDeleteError('');
+    setDeleteStep('email');
+  };
+
+  const cancelFinalDelete = () => {
+    if (busy) return;
+    setDeleteStep('idle');
+    setDeleteEmail('');
+    setDeleteError('');
+    clearError();
+  };
+
+  const emailMatches = !!user && deleteEmail.trim().toLowerCase() === user.email.trim().toLowerCase();
+
+  const confirmFinalDelete = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || busy) return;
+    clearError();
+    setDeleteError('');
+    if (!emailMatches) {
+      setDeleteError('Enter your full email address to confirm.');
+      return;
+    }
+    const ok = await deleteAccount();
+    if (!ok) {
+      setDeleteError(useAuthStore.getState().error || 'Unable to delete your account. Please try again.');
+      return;
+    }
+    setDeleteStep('idle');
+    setDeleteEmail('');
+    setDeleteError('');
+    closeAuth();
+    useUIStore.getState().toast('Your account was deleted permanently.', 'check');
+  };
+
   return createPortal(
+    <>
     <div
       className="fixed inset-0 z-[130] flex items-end justify-center sm:items-center sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label={dialogLabel}
+      aria-hidden={deleteStep === 'email' ? true : undefined}
     >
       <div className="absolute inset-0 bg-black/60 backdrop-blur-xl animate-fade-in" onClick={closeAuth} />
       <div className="glass-pop relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[20px] pb-[calc(var(--safe-bottom)+16px)] animate-fade-in sm:max-w-[420px] sm:rounded-[20px] sm:pb-0 sm:animate-scale-in">
@@ -209,6 +275,18 @@ export function AuthModal() {
                   <LogOut className="h-[15px] w-[15px]" strokeWidth={2} />
                   Sign Out
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void startDelete()}
+                  disabled={busy}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-full border border-red-400/20 bg-red-500/[0.06] text-[14.5px] font-medium text-[#ff6b7f] transition-colors hover:bg-red-500/[0.12] hover:text-[#ff8798] active:scale-[0.99] disabled:opacity-50"
+                >
+                  <Trash2 className="h-[15px] w-[15px]" strokeWidth={2} />
+                  Delete Account
+                </button>
+                <p className="pt-0.5 text-center text-[11.5px] leading-relaxed text-white/35">
+                  Permanently deletes your account and synced library. Downloads stay on this device.
+                </p>
               </div>
             </div>
           ) : (
@@ -347,7 +425,104 @@ export function AuthModal() {
           )}
         </div>
       </div>
-    </div>,
+    </div>
+
+    {deleteStep === 'email' && user && (
+      <div
+        className="fixed inset-0 z-[155] flex items-end justify-center sm:items-center sm:p-6"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Confirm account deletion"
+      >
+        <div className="absolute inset-0 bg-black/70 backdrop-blur-xl animate-fade-in" onClick={cancelFinalDelete} />
+        <div className="glass-pop relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[20px] pb-[calc(var(--safe-bottom)+16px)] !bg-[#17171a]/95 shadow-[0_24px_80px_rgba(0,0,0,0.65)] animate-fade-in sm:max-w-[460px] sm:rounded-[20px] sm:pb-0 sm:animate-scale-in">
+          <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-4 sm:px-6 sm:pb-3 sm:pt-5">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-8 w-8 place-items-center rounded-full bg-red-500/[0.15] text-[#ff6b7f]">
+                <AlertTriangle className="h-[16px] w-[16px]" strokeWidth={2.1} />
+              </span>
+              <h2 className="text-[18px] font-bold tracking-[-0.015em] text-white sm:text-[19px]">
+                Confirm Account Deletion
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close confirmation"
+              onClick={cancelFinalDelete}
+              disabled={busy}
+              className="ios-glass grid h-8 w-8 place-items-center rounded-full text-white/75 transition-all duration-150 hover:text-white active:scale-90 disabled:opacity-40"
+            >
+              <X className="h-[16px] w-[16px]" />
+            </button>
+          </div>
+
+          <form onSubmit={confirmFinalDelete} noValidate className="scroll-area min-h-0 overflow-y-auto overscroll-contain px-5 pb-2 pt-1 sm:px-6 sm:pb-6">
+            <div className="flex items-start gap-2.5 rounded-[11px] border border-red-400/20 bg-red-500/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-red-100/90">
+              <AlertTriangle className="mt-[1px] h-[14px] w-[14px] shrink-0" />
+              <span>
+                This is permanent. Your account and all synced data will be deleted immediately and cannot be recovered.
+              </span>
+            </div>
+
+            <label htmlFor="delete-account-email" className="mt-4 block">
+              <span className="mb-1.5 block text-[12.5px] leading-relaxed text-white/65">
+                Type <span className="font-semibold text-white">{user.email}</span> in the box below to confirm.
+              </span>
+              <input
+                id="delete-account-email"
+                name="delete-account-email"
+                type="email"
+                autoComplete="off"
+                inputMode="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={deleteEmail}
+                onChange={(e) => {
+                  setDeleteEmail(e.target.value);
+                  setDeleteError('');
+                }}
+                placeholder="Enter your email address"
+                maxLength={254}
+                disabled={busy}
+                autoFocus
+                className={cn(inputClass, !emailMatches && deleteEmail.length > 0 && 'border-red-400/40')}
+              />
+            </label>
+
+            {(deleteError || error) && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-[11px] border border-red-400/20 bg-red-500/10 px-3 py-2.5 text-[12.5px] leading-relaxed text-red-200"
+              >
+                <AlertCircle className="mt-[1px] h-[14px] w-[14px] shrink-0" />
+                <span>{deleteError || error}</span>
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                onClick={cancelFinalDelete}
+                disabled={busy}
+                className="h-11 flex-1 rounded-full border border-white/[0.12] bg-white/[0.05] text-[14.5px] font-medium text-white/85 transition-colors hover:bg-white/[0.1] hover:text-white active:scale-[0.99] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!emailMatches || busy}
+                className="flex h-11 flex-[1.6] items-center justify-center gap-2 rounded-full bg-[#ff453a] px-3 text-[14px] font-semibold text-white transition-all hover:bg-[#ff5c52] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {busy && <Loader2 className="h-[15px] w-[15px] animate-spin" />}
+                Delete Account Permanently
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    )}
+    </>,
     document.body,
   );
 }

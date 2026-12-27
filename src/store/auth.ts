@@ -17,6 +17,8 @@ interface AuthState {
   signIn: (input: { email: string; password: string }) => Promise<boolean>;
   signUp: (input: { name?: string; email: string; password: string }) => Promise<boolean>;
   signOut: () => Promise<void>;
+  /** Permanently delete the account + synced library, then clear the local session. */
+  deleteAccount: () => Promise<boolean>;
   /** Drop an expired/revoked session locally (e.g. after a 401 from the library API). */
   expireSession: () => void;
   clearError: () => void;
@@ -160,6 +162,31 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (token) void authApi.signOut(token);
     set({ user: null, token: null, busy: false, error: null, hydrated: true });
     localSignOut = false;
+  },
+
+  deleteAccount: async () => {
+    if (get().busy) return false;
+    set({ busy: true, error: null });
+    try {
+      await authApi.deleteAccount();
+      const sb = getSupabase();
+      localSignOut = true;
+      try {
+        if (sb) await sb.auth.signOut({ scope: 'local' });
+      } catch {
+        /* local state is cleared below regardless */
+      }
+      localSignOut = false;
+      set({ user: null, token: null, busy: false, error: null, hydrated: true });
+      return true;
+    } catch (err) {
+      localSignOut = false;
+      set({
+        busy: false,
+        error: err instanceof Error ? err.message : 'Unable to delete your account. Please try again.',
+      });
+      return false;
+    }
   },
 
   expireSession: () => {

@@ -213,6 +213,41 @@ export const authApi = {
     return { user: mapSupabaseUser(result.data.user) };
   },
 
+  /**
+   * Permanently delete the signed-in account. Uses the `delete_my_account`
+   * security-definer RPC so only `auth.uid()` can delete itself and the
+   * service_role key never reaches the browser.
+   */
+  deleteAccount: async (): Promise<void> => {
+    const sb = requireClient();
+    try {
+      await currentSession();
+    } catch (err) {
+      if (err instanceof AuthApiError) throw err;
+      throw new AuthApiError('Session expired. Please sign in again.', 401);
+    }
+    let result;
+    try {
+      result = await sb.rpc('delete_my_account');
+    } catch (err) {
+      throw translateAuthError(err, 'Unable to delete your account. Please try again.');
+    }
+    if (result.error) {
+      const e = result.error as { code?: string; message?: string; details?: string; status?: number };
+      const raw = `${e.message || ''} ${e.details || ''}`.trim();
+      if (e.code === 'PGRST202' || /could not find the function|schema cache/i.test(raw)) {
+        throw new AuthApiError(
+          'Account deletion is not enabled on the server yet. Run the delete_my_account SQL setup once in Supabase, then try again.',
+          503,
+        );
+      }
+      if (e.code === '42501' || /not authenticated|permission denied|jwt|session/i.test(raw)) {
+        throw new AuthApiError('Session expired. Please sign in again.', 401);
+      }
+      throw translateAuthError(e, 'Unable to delete your account. Please try again.');
+    }
+  },
+
   /** Best-effort server-side revocation of one session (refresh token). */
   signOut: async (accessToken: string): Promise<void> => {
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !accessToken) return;

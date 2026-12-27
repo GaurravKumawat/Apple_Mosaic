@@ -14,6 +14,7 @@ import { cn, formatDurationLong, hashHue, pluralize } from '../lib/format';
 import { rgbCss } from '../lib/color';
 import { imgUrl } from '../lib/img';
 import { navigateTo } from '../lib/nav';
+import { confirmDeletePlaylist } from '../lib/confirm';
 import { openMenu } from '../store/ui';
 import { usePlayerStore } from '../store/player';
 import { useLibraryStore } from '../store/library';
@@ -76,8 +77,11 @@ export function UserPlaylist() {
         label: 'Delete Playlist',
         danger: true,
         onSelect: () => {
-          useLibraryStore.getState().deletePlaylist(playlist.id);
-          navigateTo('/library');
+          void confirmDeletePlaylist(playlist.name).then((ok) => {
+            if (!ok) return;
+            useLibraryStore.getState().deletePlaylist(playlist.id);
+            navigateTo('/library');
+          });
         },
       },
     ]);

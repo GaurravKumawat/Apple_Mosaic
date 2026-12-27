@@ -7,6 +7,7 @@ import {
   BottomToolbar, PillControls, ProgressBlock, TrackActionButtons, Transport, UpNextList,
 } from './NowPlayingShared';
 import { artworkQueryForTrack } from '../lib/artwork';
+import { confirmClearQueue } from '../lib/confirm';
 import { artistNames, cn } from '../lib/format';
 import { useArtwork } from '../hooks/useArtwork';
 import { usePalette } from '../hooks/usePalette';
@@ -73,7 +74,7 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const ui = useUIStore.getState();
-      if (ui.trayTrack || ui.menu) return;
+      if (ui.trayTrack || ui.menu || ui.confirmDialog) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);
@@ -255,7 +256,11 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
               {pane === 'queue' && (
                 <button
                   type="button"
-                  onClick={() => st.clearUpcoming()}
+                  onClick={() => {
+                    void confirmClearQueue().then((ok) => {
+                      if (ok) usePlayerStore.getState().clearUpcoming();
+                    });
+                  }}
                   disabled={queue.length <= index + 1}
                   className="shrink-0 rounded px-2 py-1 text-[12.5px] font-medium text-white/55 transition-colors hover:bg-white/[0.07] hover:text-white disabled:pointer-events-none disabled:opacity-30"
                 >
