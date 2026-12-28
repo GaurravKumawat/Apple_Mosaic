@@ -26,7 +26,7 @@ export function PlayerDock() {
   const downloaded = useDownloadsStore((s) => (track ? s.items.some((i) => i.id === track.id) : false));
 
   const st = usePlayerStore.getState();
-  const max = duration || track?.duration || 1;
+  const max = track && track.duration > 0 ? track.duration : duration || 1;
   const pct = Math.max(0, Math.min(100, (progress / max) * 100));
   const busy = isLoading || isBuffering;
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;

@@ -272,9 +272,71 @@ function applyMediaDuration(): number {
   const raw = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
   if (isInflatedMediaDuration(meta, raw)) mediaDurationInflated = true;
   else if (raw > 0) mediaDurationInflated = false;
-  const chosen = mediaDurationInflated ? meta : raw || meta;
+  const chosen = mediaDurationInflated ? meta || raw / 2 : raw || meta;
   if (chosen > 0) usePlayerStore.setState({ duration: chosen });
   return chosen;
+}
+
+/**
+ * Some YouTube Music home/hero items arrive with duration: 0. Resolve the real
+ * duration from the companion stream redirect's `dur` query parameter so the
+ * iOS doubled-duration guard (and Now Playing) always has correct metadata.
+ */
+async function resolveDurationFromStream(url: string): Promise<number> {
+  if (!url || typeof fetch === 'undefined' || url.startsWith('blob:') || url.startsWith('data:')) return 0;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 8000);
+  try {
+    // Only fetch one byte; redirects are followed and res.url exposes the
+    // final URL, which carries the authoritative `dur` value.
+    const res = await fetch(url, { headers: { Range: 'bytes=0-1', Accept: '*/*' }, signal: ctrl.signal });
+    const finalUrl = res.url || url;
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      /* ignore */
+    }
+    const parsed = new URL(finalUrl);
+    const dur = Number(parsed.searchParams.get('dur') || parsed.searchParams.get('duration'));
+    return Number.isFinite(dur) && dur > 0 ? dur : 0;
+  } catch {
+    return 0;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function applyResolvedDuration(trackId: string, duration: number) {
+  if (!trackId || !(duration > 0)) return;
+  const rounded = Math.max(1, Math.round(duration));
+  const st = usePlayerStore.getState();
+  let changed = false;
+  const queue = st.queue.map((t) => {
+    if (t.id === trackId && !(t.duration > 0)) {
+      changed = true;
+      return { ...t, duration: rounded };
+    }
+    return t;
+  });
+  if (changed) usePlayerStore.setState({ queue });
+  const cur = currentOf(usePlayerStore.getState());
+  if (cur && cur.id === trackId) {
+    usePlayerStore.setState({ duration: rounded });
+    syncMediaSessionPosition(usePlayerStore.getState().progress, rounded, true);
+    setMediaMetadata(cur);
+  }
+}
+
+async function resolveMissingTrackDuration(trackId: string, streamCandidates: StreamCandidate[]): Promise<number> {
+  for (const c of streamCandidates || []) {
+    if (!c?.url) continue;
+    const dur = await resolveDurationFromStream(c.url);
+    if (dur > 0) {
+      applyResolvedDuration(trackId, dur);
+      return Math.round(dur);
+    }
+  }
+  return 0;
 }
 
 function persistNow() {
@@ -765,7 +827,10 @@ function finishCrossfade() {
   syncMediaSessionPosition(activeTime, duration, true);
   applyVolume();
   persistNow();
-  if (nextTrack) afterTrackStarted();
+  if (nextTrack) {
+    if (!(nextTrack.duration > 0)) void resolveMissingTrackDuration(nextTrack.id, xf.candidates);
+    afterTrackStarted();
+  }
 }
 
 function cancelCrossfade() {
@@ -931,6 +996,7 @@ async function preloadNextDeck(index: number, track: Track) {
   ) {
     return;
   }
+  if (!(track.duration > 0)) void resolveMissingTrackDuration(track.id, cands);
   const st = usePlayerStore.getState();
   if (!st.spatialMix || st.queue[index]?.id !== track.id) return;
   const url = cands[0]?.url;
@@ -1353,6 +1419,10 @@ async function loadAndPlay(resumeAt = 0) {
     if (!candidates.length) {
       await allCandidatesFailed(token);
       return;
+    }
+    if (!(track.duration > 0)) {
+      await resolveMissingTrackDuration(track.id, candidates);
+      if (token !== loadToken) return;
     }
     await tryCandidate(token);
   } catch {
@@ -1825,7 +1895,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   seek: (seconds) => {
     const st = get();
-    const dur = st.duration || currentOf(st)?.duration || 0;
+    const dur = currentOf(st)?.duration || st.duration || 0;
     const t = Math.max(0, Math.min(dur || seconds, seconds));
     // Manual seeks cancel an in-progress crossfade/fade and restore full volume.
     cancelCrossfade();

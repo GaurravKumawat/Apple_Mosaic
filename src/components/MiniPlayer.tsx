@@ -40,7 +40,7 @@ export function MiniPlayer() {
   if (!track) return null;
 
   const st = usePlayerStore.getState();
-  const max = duration || track.duration || 1;
+  const max = track.duration > 0 ? track.duration : duration || 1;
   const pct = Math.max(0, Math.min(100, (progress / max) * 100));
   const busy = isLoading || isBuffering;
 

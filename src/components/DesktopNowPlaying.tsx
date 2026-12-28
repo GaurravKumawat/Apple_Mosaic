@@ -81,7 +81,7 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const max = duration || track.duration || 0;
+  const max = track.duration > 0 ? track.duration : duration || 0;
   const busy = isLoading || isBuffering;
   const [pr, pg, pb] = palette.base;
   const [dr, dg, db] = palette.dark;

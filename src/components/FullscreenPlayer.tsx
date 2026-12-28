@@ -169,7 +169,7 @@ export function FullscreenPlayer() {
   if (!track || (!fullscreen && !previewing)) return null;
 
   const st = usePlayerStore.getState();
-  const max = duration || track.duration || 0;
+  const max = track.duration > 0 ? track.duration : duration || 0;
   const busy = isLoading || isBuffering;
   const [pr, pg, pb] = palette.base;
   const [dr, dg, db] = palette.dark;

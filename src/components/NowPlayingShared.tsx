@@ -653,7 +653,7 @@ export function QueueScreen({ track, className }: { track: Track; className?: st
   const error = usePlayerStore((s) => s.error);
   const st = usePlayerStore.getState();
 
-  const max = duration || track.duration || 0;
+  const max = track.duration > 0 ? track.duration : duration || 0;
   const remaining = Math.max(0, max - progress);
   const busy = isLoading || isBuffering;
 
