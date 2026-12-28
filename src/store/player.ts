@@ -137,6 +137,20 @@ const audioDeckA: HTMLAudioElement | null = typeof Audio !== 'undefined' ? new A
 const audioDeckB: HTMLAudioElement | null = typeof Audio !== 'undefined' ? new Audio() : null;
 let audio: HTMLAudioElement | null = audioDeckA;
 let spareAudio: HTMLAudioElement | null = audioDeckB;
+
+function mountAudioDeck(deck: HTMLAudioElement) {
+  if (typeof document === 'undefined' || deck.isConnected) return;
+  const attach = () => {
+    if (deck.isConnected) return;
+    deck.setAttribute('aria-hidden', 'true');
+    deck.tabIndex = -1;
+    deck.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none';
+    (document.body || document.documentElement).appendChild(deck);
+  };
+  if (document.body) attach();
+  else document.addEventListener('DOMContentLoaded', attach, { once: true });
+}
+
 for (const deck of [audioDeckA, audioDeckB]) {
   if (!deck) continue;
   deck.preload = 'auto';
@@ -145,6 +159,10 @@ for (const deck of [audioDeckA, audioDeckB]) {
   deck.crossOrigin = 'anonymous';
   deck.volume = initial.volume;
   deck.muted = initial.muted;
+  // Keeping the media elements in the document lets iOS register a real
+  // media-element Now Playing session (with next/previous/seek controls)
+  // instead of falling back to the play/pause-only Web Audio session.
+  mountAudioDeck(deck);
 }
 
 let loadToken = 0;
@@ -1574,6 +1592,7 @@ function wireDeck(el: HTMLAudioElement) {
     hasPlayedCurrent = true;
     consecutiveFailures = 0;
     usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null });
+    registerMediaSessionHandlers();
     syncMediaSessionPosition(el.currentTime, undefined, true);
     syncMediaSessionState(true);
     // Fallback gentle fade-in when a track starts after the previous one ended
@@ -1676,7 +1695,8 @@ if (audio) {
 }
 
 // Media Session action handlers
-if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+function registerMediaSessionHandlers() {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
   const safe = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
     try {
@@ -1695,6 +1715,7 @@ if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     if (typeof d.seekTime === 'number') usePlayerStore.getState().seek(d.seekTime);
   });
 }
+registerMediaSessionHandlers();
 
 // ---------------------------------------------------------------------------
 // Store
