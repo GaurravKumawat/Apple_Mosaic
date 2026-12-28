@@ -297,6 +297,45 @@ function parseStamp(m) {
   return Number(m[1]) * 60 + Number(m[2]) + frac;
 }
 
+/**
+ * Lastwave (and enhanced LRC) word tokens frequently omit the spaces between
+ * words, e.g. ["I", "was", "a", "ghost"]. Rebuild each token's text from the
+ * fully spaced lyric line so karaoke rendering keeps natural word spacing.
+ * Returns null when tokens cannot be aligned to the line text.
+ */
+function alignWordTextToLine(words, lineText) {
+  if (!Array.isArray(words) || !words.length || !lineText) return null;
+  const cleanText = String(lineText).replace(/\s+/g, ' ').trim();
+  if (!cleanText) return null;
+  const strip = (s) => String(s || '').replace(/\s+/g, '');
+  const strippedWords = words.map((w) => strip(w.text));
+  if (strippedWords.join('') !== strip(cleanText)) return null;
+
+  const spans = [];
+  let pos = 0;
+  for (const token of strippedWords) {
+    while (pos < cleanText.length && /\s/.test(cleanText[pos])) pos++;
+    const start = pos;
+    let matched = 0;
+    while (pos < cleanText.length && matched < token.length) {
+      const ch = cleanText[pos];
+      if (/\s/.test(ch)) {
+        pos++;
+        continue;
+      }
+      if (ch !== token[matched]) return null;
+      pos++;
+      matched++;
+    }
+    if (matched !== token.length) return null;
+    spans.push({ start });
+  }
+  return words.map((word, i) => {
+    const end = i + 1 < spans.length ? spans[i + 1].start : cleanText.length;
+    return { ...word, text: cleanText.slice(spans[i].start, end) };
+  });
+}
+
 function parseLrc(lrc) {
   if (!lrc) return null;
   const lines = [];
@@ -335,9 +374,10 @@ function parseLrc(lrc) {
     }
 
     const text = body.replace(wordTimeRe, '').trim();
+    const alignedWords = words ? alignWordTextToLine(words, text) : null;
     for (const t of stamps) {
       const line = { time: round2(t), text };
-      if (words) line.words = words;
+      if (alignedWords) line.words = alignedWords;
       lines.push(line);
     }
   }
@@ -387,9 +427,10 @@ function mapLastwaveRecord(rec) {
       String(raw?.text ?? '').replace(/\s+/g, ' ').trim() ||
       (words ? words.map((w) => w.text).join('').trim() : '');
     if (!text) continue;
+    const alignedWords = words ? alignWordTextToLine(words, text) : null;
     const line = { time: round2(startMs / 1000), text };
     if (raw?.end != null && Number.isFinite(Number(raw.end))) line.end = round2(Number(raw.end) / 1000);
-    if (words) line.words = words;
+    if (alignedWords) line.words = alignedWords;
     if (raw?.isBg) line.bg = true;
     lines.push(line);
   }

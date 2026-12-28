@@ -468,22 +468,25 @@ body {
   transition: color 0.35s ease, opacity 0.35s ease, transform 0.35s ease;
 }
 
-/* Word-by-word karaoke fill for Lastwave word-synced lyrics. */
+/* Word-by-word karaoke fill for word-synced lyrics. Uses a clipped white
+   overlay instead of background-clip:text, which glitches on iOS Safari. */
 .karaoke-word {
   --fill: 0%;
+  position: relative;
+  display: inline-block;
+  white-space: pre;
   color: rgba(255, 255, 255, 0.4);
-  background-image: linear-gradient(
-    90deg,
-    #ffffff 0%,
-    #ffffff var(--fill),
-    rgba(255, 255, 255, 0.4) var(--fill),
-    rgba(255, 255, 255, 0.4) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
+}
+.karaoke-base {
+  color: inherit;
+}
+.karaoke-fill {
+  position: absolute;
+  inset: 0;
+  color: #ffffff;
+  pointer-events: none;
+  clip-path: inset(0 calc(100% - var(--fill, 0%)) 0 0);
+  -webkit-clip-path: inset(0 calc(100% - var(--fill, 0%)) 0 0);
 }
 
 .page-enter {

@@ -36,6 +36,44 @@ interface KaraokePart {
 }
 
 /**
+ * Word timings from Lastwave/LRC often omit spaces between tokens. Rebuild
+ * each word's text from the spaced lyric line (also protects against cached
+ * API responses created before server-side spacing alignment).
+ */
+function alignWordsToLine(words: LyricWord[], lineText: string): LyricWord[] | null {
+  if (!words.length || !lineText) return null;
+  const cleanText = lineText.replace(/\s+/g, ' ').trim();
+  if (!cleanText) return null;
+  const strip = (s: string) => s.replace(/\s+/g, '');
+  const stripped = words.map((w) => strip(w.text));
+  if (stripped.join('') !== strip(cleanText)) return null;
+
+  const starts: number[] = [];
+  let pos = 0;
+  for (const token of stripped) {
+    while (pos < cleanText.length && /\s/.test(cleanText[pos])) pos++;
+    const start = pos;
+    let matched = 0;
+    while (pos < cleanText.length && matched < token.length) {
+      const ch = cleanText[pos];
+      if (/\s/.test(ch)) {
+        pos++;
+        continue;
+      }
+      if (ch !== token[matched]) return null;
+      pos++;
+      matched++;
+    }
+    if (matched !== token.length) return null;
+    starts.push(start);
+  }
+  return words.map((word, i) => {
+    const end = i + 1 < starts.length ? starts[i + 1] : cleanText.length;
+    return { ...word, text: cleanText.slice(starts[i], end) };
+  });
+}
+
+/**
  * Active lyric line rendered word-by-word: each word fills smoothly from dim to
  * bright across its own start→end window, driven by the live audio clock at
  * animation-frame rate (see `getPlaybackTime`).
@@ -101,7 +139,10 @@ function KaraokeWords({
               }}
               className="karaoke-word"
             >
-              {p.core}
+              <span className="karaoke-base">{p.core}</span>
+              <span className="karaoke-fill" aria-hidden="true">
+                {p.core}
+              </span>
             </span>
           )}
           {p.trail}
@@ -211,7 +252,8 @@ export function LyricsView({ track, variant = 'panel', className }: LyricsViewPr
             {lines.map((line, i) => {
               const isActive = i === active;
               const isPast = i < active;
-              const hasWords = !!(line.words && line.words.length > 0);
+              const alignedWords = line.words && line.words.length ? alignWordsToLine(line.words, line.text) : null;
+              const hasWords = !!alignedWords;
               return (
                 <button
                   key={`${line.time}-${i}`}
@@ -237,7 +279,7 @@ export function LyricsView({ track, variant = 'panel', className }: LyricsViewPr
                   )}
                 >
                   {isActive && hasWords ? (
-                    <KaraokeWords line={line} words={line.words!} playing={isPlaying} progress={progress} />
+                    <KaraokeWords line={line} words={alignedWords!} playing={isPlaying} progress={progress} />
                   ) : (
                     line.text || '♪'
                   )}
