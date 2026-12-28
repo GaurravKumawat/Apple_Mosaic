@@ -170,6 +170,7 @@ let candidates: StreamCandidate[] = [];
 let candidateIndex = 0;
 let switching = false;
 let pendingResume = 0;
+let pendingSeek: { target: number; token: number; at: number } | null = null;
 let forcedRetry = false;
 let consecutiveFailures = 0;
 let hasPlayedCurrent = false;
@@ -815,6 +816,7 @@ function finishCrossfade() {
   lastDurationWatchAdvanceAt = performance.now();
   currentMediaArt = '';
   switching = false;
+  pendingSeek = null;
   crossfadeFailedForLoad = -1;
   plannedNext = null;
 
@@ -1389,6 +1391,7 @@ async function loadAndPlay(resumeAt = 0) {
   endHandledForLoad = false;
   lastDurationWatchTime = 0;
   lastDurationWatchAdvanceAt = 0;
+  pendingSeek = null;
   pendingResume = Math.max(0, resumeAt);
   if (track?.duration && pendingResume > track.duration) {
     pendingResume = Math.max(0, track.duration - 0.35);
@@ -1455,6 +1458,7 @@ function stopEngine() {
   hasPlayedCurrent = false;
   mediaDurationInflated = false;
   endHandledForLoad = false;
+  pendingSeek = null;
   switching = true;
   plannedNext = null;
   resetMix();
@@ -1473,6 +1477,7 @@ function handleEnded(forced = false) {
   if (crossfade) return;
   if (crossfadePreparing) cancelCrossfade();
   if (endHandledForLoad) return;
+  pendingSeek = null;
   endHandledForLoad = true;
   const st = usePlayerStore.getState();
   if (forced && audio && !audio.paused) {
@@ -1546,6 +1551,18 @@ function wireDeck(el: HTMLAudioElement) {
         ? cur.duration
         : s.duration || 0
       : rawDur || s.duration || cur.duration || 0;
+    if (pendingSeek && pendingSeek.token === loadToken) {
+      const target = dur > 0 ? Math.min(pendingSeek.target, dur) : pendingSeek.target;
+      if (Math.abs(el.currentTime - target) <= 0.8 || performance.now() - pendingSeek.at > 5000) {
+        pendingSeek = null;
+      } else {
+        // Keep the scrubbed position stable until the media element catches
+        // up instead of snapping back to the old timeupdate for 1–2 seconds.
+        usePlayerStore.setState({ progress: target });
+        syncMediaSessionPosition(target, dur);
+        return;
+      }
+    }
     const time = dur > 0 ? Math.min(el.currentTime, dur) : el.currentTime;
     usePlayerStore.setState({ progress: time });
     schedulePersist();
@@ -1630,6 +1647,16 @@ function wireDeck(el: HTMLAudioElement) {
     syncMediaSessionState(false);
     schedulePersist();
   });
+  el.addEventListener('seeked', () => {
+    if (el !== audio) return;
+    pendingSeek = null;
+    const s = usePlayerStore.getState();
+    const dur = durationForDeck(el, s);
+    const time = dur > 0 ? Math.min(el.currentTime, dur) : el.currentTime;
+    usePlayerStore.setState({ progress: time });
+    syncMediaSessionPosition(time, dur, true);
+    schedulePersist();
+  });
   el.addEventListener('ended', () => {
     if (el !== audio) return;
     handleEnded(false);
@@ -1709,8 +1736,8 @@ function registerMediaSessionHandlers() {
   safe('pause', () => usePlayerStore.getState().pause());
   safe('previoustrack', () => usePlayerStore.getState().prev());
   safe('nexttrack', () => usePlayerStore.getState().next());
-  safe('seekbackward', () => usePlayerStore.getState().seekBy(-10));
-  safe('seekforward', () => usePlayerStore.getState().seekBy(10));
+  // Do not register seekbackward/seekforward: iOS replaces previous/next with
+  // 10-second skip buttons when those handlers exist. seekto keeps scrubbing.
   safe('seekto', (d) => {
     if (typeof d.seekTime === 'number') usePlayerStore.getState().seek(d.seekTime);
   });
@@ -1924,12 +1951,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     fadingOut = false;
     mixGain = 1;
     if (audio && audio.getAttribute('src') && audio.readyState > 0) {
+      pendingSeek = { target: t, token: loadToken, at: performance.now() };
       try {
         audio.currentTime = t;
       } catch {
-        /* ignore */
+        pendingSeek = null;
       }
     } else {
+      pendingSeek = null;
       pendingResume = t;
     }
     applyVolume();

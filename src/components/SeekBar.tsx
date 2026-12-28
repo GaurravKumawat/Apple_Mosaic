@@ -35,18 +35,28 @@ export function SeekBar({ value, max, onSeek, className, size = 'sm', disabled, 
     if (disabled) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const t = timeFromEvent(e.clientX);
     setDragging(true);
-    setDragValue(t);
-    onSeek(t);
+    setDragValue(timeFromEvent(e.clientX));
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging || disabled) return;
-    const t = timeFromEvent(e.clientX);
-    setDragValue(t);
-    onSeek(t);
+    // Update the visual scrubber locally while dragging; issue one media seek
+    // on release so mobile Safari isn't flooded with Range seek requests.
+    setDragValue(timeFromEvent(e.clientX));
   };
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    const t = timeFromEvent(e.clientX);
+    setDragValue(t);
+    setDragging(false);
+    onSeek(t);
+  };
+  const cancelDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -70,7 +80,7 @@ export function SeekBar({ value, max, onSeek, className, size = 'sm', disabled, 
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerCancel={cancelDrag}
       onKeyDown={(e) => {
         if (disabled) return;
         if (e.key === 'ArrowRight') {
