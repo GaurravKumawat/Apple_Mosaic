@@ -296,18 +296,25 @@ function applyMediaDuration(): number {
   return chosen;
 }
 
+interface ResolvedStreamSource {
+  url: string;
+  duration: number;
+}
+const resolvedSourceCache = new Map<string, ResolvedStreamSource>();
+
 /**
- * Some YouTube Music home/hero items arrive with duration: 0. Resolve the real
- * duration from the companion stream redirect's `dur` query parameter so the
- * iOS doubled-duration guard (and Now Playing) always has correct metadata.
+ * Resolve a companion stream URL to its final direct media URL (avoiding a
+ * 302 round-trip on every seek) and read the authoritative `dur` query value.
+ * Only one byte is requested; works for duration: 0 tracks too.
  */
-async function resolveDurationFromStream(url: string): Promise<number> {
-  if (!url || typeof fetch === 'undefined' || url.startsWith('blob:') || url.startsWith('data:')) return 0;
+async function resolveStreamSource(url: string): Promise<ResolvedStreamSource> {
+  const fallback = { url, duration: 0 };
+  if (!url || typeof fetch === 'undefined' || url.startsWith('blob:') || url.startsWith('data:')) return fallback;
+  const cached = resolvedSourceCache.get(url);
+  if (cached) return cached;
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 8000);
   try {
-    // Only fetch one byte; redirects are followed and res.url exposes the
-    // final URL, which carries the authoritative `dur` value.
     const res = await fetch(url, { headers: { Range: 'bytes=0-1', Accept: '*/*' }, signal: ctrl.signal });
     const finalUrl = res.url || url;
     try {
@@ -315,11 +322,20 @@ async function resolveDurationFromStream(url: string): Promise<number> {
     } catch {
       /* ignore */
     }
-    const parsed = new URL(finalUrl);
-    const dur = Number(parsed.searchParams.get('dur') || parsed.searchParams.get('duration'));
-    return Number.isFinite(dur) && dur > 0 ? dur : 0;
+    let duration = 0;
+    try {
+      const parsed = new URL(finalUrl);
+      const dur = Number(parsed.searchParams.get('dur') || parsed.searchParams.get('duration'));
+      if (Number.isFinite(dur) && dur > 0) duration = dur;
+    } catch {
+      /* ignore */
+    }
+    const result = { url: finalUrl, duration };
+    if (resolvedSourceCache.size > 120) resolvedSourceCache.clear();
+    resolvedSourceCache.set(url, result);
+    return result;
   } catch {
-    return 0;
+    return fallback;
   } finally {
     window.clearTimeout(timer);
   }
@@ -349,10 +365,10 @@ function applyResolvedDuration(trackId: string, duration: number) {
 async function resolveMissingTrackDuration(trackId: string, streamCandidates: StreamCandidate[]): Promise<number> {
   for (const c of streamCandidates || []) {
     if (!c?.url) continue;
-    const dur = await resolveDurationFromStream(c.url);
-    if (dur > 0) {
-      applyResolvedDuration(trackId, dur);
-      return Math.round(dur);
+    const resolved = await resolveStreamSource(c.url);
+    if (resolved.duration > 0) {
+      applyResolvedDuration(trackId, resolved.duration);
+      return Math.round(resolved.duration);
     }
   }
   return 0;
@@ -1006,6 +1022,15 @@ async function preloadNextDeck(index: number, track: Track) {
       return;
     }
   }
+  let directFirst = '';
+  if (cands[0]?.url) {
+    const resolved = await resolveStreamSource(cands[0].url);
+    directFirst = resolved.url || cands[0].url;
+    if (!(track.duration > 0)) {
+      if (resolved.duration > 0) applyResolvedDuration(track.id, resolved.duration);
+      else void resolveMissingTrackDuration(track.id, cands.slice(1));
+    }
+  }
   if (
     token !== loadToken ||
     preloadDeckToken !== token ||
@@ -1016,10 +1041,9 @@ async function preloadNextDeck(index: number, track: Track) {
   ) {
     return;
   }
-  if (!(track.duration > 0)) void resolveMissingTrackDuration(track.id, cands);
   const st = usePlayerStore.getState();
   if (!st.spatialMix || st.queue[index]?.id !== track.id) return;
-  const url = cands[0]?.url;
+  const url = directFirst || cands[0]?.url;
   if (!url) return;
   try {
     if (spareAudio.getAttribute('src') !== url) {
@@ -1141,7 +1165,10 @@ async function beginCrossfade(nextIndex: number) {
     const c = cands[ci];
     if (!c?.url) continue;
     if (!stillValid()) return;
-    const ok = await startIncomingCandidate(incoming, c.url);
+    const resolved = await resolveStreamSource(c.url);
+    if (!stillValid()) return;
+    if (!(nextTrack.duration > 0) && resolved.duration > 0) applyResolvedDuration(nextTrack.id, resolved.duration);
+    const ok = await startIncomingCandidate(incoming, resolved.url || c.url);
     if (!ok) continue;
     if (!stillValid()) {
       hardStopDeck(incoming);
@@ -1441,7 +1468,16 @@ async function loadAndPlay(resumeAt = 0) {
       await allCandidatesFailed(token);
       return;
     }
-    if (!(track.duration > 0)) {
+    if (candidates[0]?.url) {
+      const resolved = await resolveStreamSource(candidates[0].url);
+      if (token !== loadToken) return;
+      if (resolved.url) candidates[0] = { ...candidates[0], url: resolved.url };
+      if (!(track.duration > 0)) {
+        if (resolved.duration > 0) applyResolvedDuration(track.id, resolved.duration);
+        else await resolveMissingTrackDuration(track.id, candidates.slice(1));
+        if (token !== loadToken) return;
+      }
+    } else if (!(track.duration > 0)) {
       await resolveMissingTrackDuration(track.id, candidates);
       if (token !== loadToken) return;
     }
@@ -1953,7 +1989,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (audio && audio.getAttribute('src') && audio.readyState > 0) {
       pendingSeek = { target: t, token: loadToken, at: performance.now() };
       try {
-        audio.currentTime = t;
+        const fastAudio = audio as HTMLAudioElement & { fastSeek?: (time: number) => void };
+        if (typeof fastAudio.fastSeek === 'function') fastAudio.fastSeek(t);
+        else audio.currentTime = t;
       } catch {
         pendingSeek = null;
       }
