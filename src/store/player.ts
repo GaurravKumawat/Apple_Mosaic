@@ -755,7 +755,12 @@ function finishCrossfade() {
     progress: Math.max(0, activeTime),
     duration,
   });
-  if (nextTrack) setMediaMetadata(nextTrack);
+  if (nextTrack) {
+    // Set position/duration before the metadata or playback-state change so
+    // iOS computes the new Now Playing session with the metadata duration.
+    syncMediaSessionPosition(activeTime, duration, true);
+    setMediaMetadata(nextTrack);
+  }
   syncMediaSessionState(true);
   syncMediaSessionPosition(activeTime, duration, true);
   applyVolume();
@@ -1316,6 +1321,9 @@ async function loadAndPlay(resumeAt = 0) {
     return;
   }
 
+  // Prime position state before metadata/play so iOS never briefly (or
+  // persistently) advertises the media element's doubled duration.
+  syncMediaSessionPosition(pendingResume, track.duration > 0 ? track.duration : undefined, true);
   setMediaMetadata(track);
   usePlayerStore.setState({
     isLoading: true,
@@ -1496,8 +1504,8 @@ function wireDeck(el: HTMLAudioElement) {
     hasPlayedCurrent = true;
     consecutiveFailures = 0;
     usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null });
-    syncMediaSessionState(true);
     syncMediaSessionPosition(el.currentTime, undefined, true);
+    syncMediaSessionState(true);
     // Fallback gentle fade-in when a track starts after the previous one ended
     // without a crossfade (e.g. very short track or blocked second deck).
     if (!crossfade) {
@@ -1529,8 +1537,8 @@ function wireDeck(el: HTMLAudioElement) {
     if (el !== audio) return;
     if (switching || el.ended) return;
     if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isPlaying: false });
-    syncMediaSessionState(false);
     syncMediaSessionPosition(el.currentTime, undefined, true);
+    syncMediaSessionState(false);
     schedulePersist();
   });
   el.addEventListener('ended', () => {
@@ -1739,8 +1747,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       xf.outgoing.pause();
       xf.incoming.pause();
       set({ isPlaying: false });
-      syncMediaSessionState(false);
       syncMediaSessionPosition(undefined, undefined, true);
+      syncMediaSessionState(false);
       schedulePersist();
       return;
     }
@@ -1750,8 +1758,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audio?.pause();
     applyVolume();
     set({ isPlaying: false });
-    syncMediaSessionState(false);
     syncMediaSessionPosition(undefined, undefined, true);
+    syncMediaSessionState(false);
   },
 
   toggle: () => {
