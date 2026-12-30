@@ -8,7 +8,9 @@ import type { Track } from '../types';
 import { Artwork } from './Artwork';
 import { SeekBar } from './SeekBar';
 import { artworkQueryForTrack } from '../lib/artwork';
-import type { BestPartPlayRange } from '../lib/bestPart';
+import {
+  activePlayRange, clipProgressForTrack, playRangeBounds, trackTimeForClip, type BestPartPlayRange,
+} from '../lib/bestPart';
 import { artistNames, cn, formatTime } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
 import { confirmClearQueue } from '../lib/confirm';
@@ -687,13 +689,24 @@ export function QueueScreen({ track, className }: { track: Track; className?: st
   const isBuffering = usePlayerStore((s) => s.isBuffering);
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
+  const playRange = usePlayerStore((s) => s.playRange);
   const spatialMix = usePlayerStore((s) => s.spatialMix);
   const isCrossfading = usePlayerStore((s) => s.isCrossfading);
   const error = usePlayerStore((s) => s.error);
   const st = usePlayerStore.getState();
 
-  const max = track.duration > 0 ? track.duration : duration || 0;
-  const remaining = Math.max(0, max - progress);
+  const fullDuration = track.duration > 0 ? track.duration : duration || 0;
+  const activeRange = activePlayRange(playRange, track.id);
+  const rangeBounds = activeRange ? playRangeBounds(activeRange, fullDuration) : null;
+  // Match the Now Playing scrubber: while a Best Part is active the mini
+  // scrubber shows the trimmed clip timeline, not the full song's length.
+  const max = rangeBounds ? rangeBounds.duration : fullDuration;
+  const shownProgress = rangeBounds ? clipProgressForTrack(progress, activeRange, fullDuration) : progress;
+  const remaining = Math.max(0, max - shownProgress);
+  const seekFromTimeline = (t: number) => {
+    if (activeRange) st.seek(trackTimeForClip(t, activeRange, fullDuration), { keepRange: true, exact: true });
+    else st.seek(t);
+  };
   const busy = isLoading || isBuffering;
 
   return (
@@ -713,11 +726,19 @@ export function QueueScreen({ track, className }: { track: Track; className?: st
 
       {/* Mini now-playing bar + transport */}
       <div className="shrink-0 px-5 pt-1">
-        <SeekBar value={progress} max={max} onSeek={(t) => st.seek(t)} size="sm" className="py-1" />
+        <SeekBar value={shownProgress} max={max} onSeek={seekFromTimeline} size="sm" className="py-1" />
         <div className="grid grid-cols-3 items-center text-[12px] tabular-nums text-white/50">
-          <span>{formatTime(progress)}</span>
-          <span className="text-center text-[12px] font-medium text-white/70">
-            {isCrossfading ? 'Crossfading…' : spatialMix ? 'Mixing' : 'Playing'}
+          <span>{formatTime(shownProgress)}</span>
+          <span className="flex flex-col items-center gap-[2px]">
+            {activeRange && (
+              <BestPartBadge
+                range={rangeBounds ? { trackId: track.id, start: rangeBounds.start, end: rangeBounds.end } : activeRange}
+                onClick={() => st.exitBestPart()}
+              />
+            )}
+            <span className="text-center text-[12px] font-medium text-white/70">
+              {isCrossfading ? 'Crossfading…' : spatialMix ? 'Mixing' : 'Playing'}
+            </span>
           </span>
           <span className="text-right">-{formatTime(remaining)}</span>
         </div>
