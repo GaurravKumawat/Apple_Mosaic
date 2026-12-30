@@ -13,7 +13,7 @@ import { useBestPartStore, type BestPartEntry } from '../store/bestPart';
 import { usePlayerStore } from '../store/player';
 import { toast, useUIStore } from '../store/ui';
 
-type DragKind = 'start' | 'end' | 'region';
+type DragKind = 'start' | 'end' | 'region' | 'playhead';
 type Range = { start: number; end: number };
 
 function initialRangeFor(saved: Pick<BestPartEntry, 'start' | 'end'> | undefined, duration: number): Range {
@@ -337,6 +337,112 @@ function BestPartEditor({ track }: { track: Track }) {
     window.addEventListener('pointercancel', finish);
   };
 
+  // --- Draggable preview playhead (scrubbing) --------------------------------
+  const seekPlayheadTo = (rawTime: number) => {
+    const d = maxDurationRef.current;
+    if (!(d > 0)) return;
+    const r = rangeRef.current;
+    // If the playhead is dragged past the selected end, let it audition to the
+    // end of the song; if before the start, let it play into the selection.
+    // Otherwise keep the clip inside the chosen selection.
+    const tentative = clamp(rawTime, 0, d);
+    const pastEnd = tentative > r.end - 0.02;
+    const clipStart = Math.min(tentative, r.start);
+    const clipEnd = pastEnd ? d : Math.max(r.end, clipStart + 0.5);
+    const at = clamp(tentative, 0, Math.max(0, Math.min(clipEnd - 0.12, d - 0.05)));
+    const st = usePlayerStore.getState();
+    const cur = st.queue[st.index];
+    const isCurrent = !!cur && cur.id === track.id;
+    if (!previewingRef.current || !isCurrent) {
+      previewingRef.current = true;
+      setPreviewing(true);
+    }
+    if (!isCurrent) {
+      st.playBestPart(track, { start: clipStart, end: clipEnd, from: at });
+      return;
+    }
+    st.setPlayRange({ trackId: track.id, start: clipStart, end: clipEnd });
+    st.seek(at, { keepRange: true });
+    if (!st.isPlaying) st.play();
+  };
+
+  const beginPlayheadDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const d = maxDurationRef.current;
+    const bar = barRef.current;
+    if (!(d > 0) || !bar) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCleanupRef.current?.();
+    const rect = bar.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const timeAt = (clientX: number) => clamp(((clientX - rect.left) / width) * d, 0, d);
+    setDragKind('playhead');
+    // Start immediately so a simple tap on the waveform auditions from there.
+    seekPlayheadTo(timeAt(e.clientX));
+
+    let raf = 0;
+    let pendingT: number | null = null;
+    let lastAppliedAt = 0;
+    const flush = () => {
+      raf = 0;
+      if (pendingT == null) return;
+      const wait = 45 - (performance.now() - lastAppliedAt);
+      if (wait > 0) {
+        raf = requestAnimationFrame(flush);
+        return;
+      }
+      const t = pendingT;
+      pendingT = null;
+      lastAppliedAt = performance.now();
+      seekPlayheadTo(t);
+    };
+    const onMove = (ev: PointerEvent) => {
+      pendingT = timeAt(ev.clientX);
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      if (pendingT != null) {
+        const t = pendingT;
+        pendingT = null;
+        seekPlayheadTo(t);
+      }
+      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
+      setDragKind(null);
+    };
+    dragCleanupRef.current = finish;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const onPlayheadKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    const d = maxDurationRef.current;
+    if (!(d > 0)) return;
+    const step = e.shiftKey ? 5 : 0.5;
+    const st = usePlayerStore.getState();
+    const current = st.queue[st.index];
+    const live = !!current && current.id === track.id && (previewingRef.current || st.isPlaying || st.progress > 0);
+    const base = live ? st.progress : rangeRef.current.start;
+    const cur = clamp(base, 0, d);
+    let next: number | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = cur - step;
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = cur + step;
+    else if (e.key === 'PageDown') next = cur - 5;
+    else if (e.key === 'PageUp') next = cur + 5;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = d;
+    if (next == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    seekPlayheadTo(next);
+  };
+
   // --- Keyboard nudging on the handles ---------------------------------------
   const nudgeHandle = (kind: 'start' | 'end', delta: number, absolute?: number) => {
     const d = maxDurationRef.current;
@@ -464,6 +570,11 @@ function BestPartEditor({ track }: { track: Track }) {
       const st = usePlayerStore.getState();
       if (st.queue[st.index]?.id === track.id) {
         st.setPlayRange({ trackId: track.id, start: r.start, end: r.end });
+        // If the playhead was auditioning outside the selection, snap it back
+        // to the start of the saved Best Part.
+        if (st.progress < r.start - 0.05 || st.progress >= r.end - 0.05) {
+          st.seek(r.start, { keepRange: true });
+        }
       }
     }
     closeBestPart();
@@ -474,8 +585,10 @@ function BestPartEditor({ track }: { track: Track }) {
   const endPct = ready ? clamp((end / maxDuration) * 100, 0, 100) : 0;
   const selectedWidthPct = Math.max(0, endPct - startPct);
   const selectionLength = Math.max(0, end - start);
-  const showPlayhead = ready && previewing;
-  const playheadPct = ready ? clamp((playerProgress / maxDuration) * 100, 0, 100) : 0;
+  const showPlayhead = ready;
+  const playheadLive = onCurrentTrack && (previewing || isPlaying || playerProgress > 0);
+  const playheadTime = playheadLive ? playerProgress : start;
+  const playheadPct = ready ? clamp((playheadTime / maxDuration) * 100, 0, 100) : 0;
   const previewActive = previewing && onCurrentTrack;
 
   return (
@@ -539,8 +652,12 @@ function BestPartEditor({ track }: { track: Track }) {
           </span>
         </div>
 
-        {/* Waveform trim bar: drag the handles or the highlighted region. */}
-        <div ref={barRef} className="relative mt-2 h-[68px] select-none">
+        {/* Waveform trim bar: drag the handles, the selected region, or the red playhead. */}
+        <div
+          ref={barRef}
+          onPointerDown={beginPlayheadDrag}
+          className="relative mt-6 h-[68px] touch-none select-none"
+        >
           <div className="absolute inset-0 overflow-hidden rounded-[14px] bg-black/45">
             <WaveformBars bars={bars} className="gap-[2px] px-0 py-2.5 text-white/20" />
             <WaveformBars
@@ -580,7 +697,7 @@ function BestPartEditor({ track }: { track: Track }) {
                 onPointerDown={beginDrag('start')}
                 onKeyDown={onHandleKeyDown('start')}
                 className={cn(
-                  'absolute inset-y-0 z-20 flex w-8 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/80',
+                  'absolute inset-y-0 z-40 flex w-8 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/80',
                   dragKind === 'start' && 'scale-[1.04]',
                 )}
                 style={{ left: `${startPct}%` }}
@@ -602,7 +719,7 @@ function BestPartEditor({ track }: { track: Track }) {
                 onPointerDown={beginDrag('end')}
                 onKeyDown={onHandleKeyDown('end')}
                 className={cn(
-                  'absolute inset-y-0 z-20 flex w-8 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/80',
+                  'absolute inset-y-0 z-40 flex w-8 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/80',
                   dragKind === 'end' && 'scale-[1.04]',
                 )}
                 style={{ left: `${endPct}%` }}
@@ -614,10 +731,39 @@ function BestPartEditor({ track }: { track: Track }) {
 
               {showPlayhead && (
                 <div
-                  className="pointer-events-none absolute inset-y-0 z-30 w-[2px] -translate-x-1/2 rounded-full bg-accent shadow-[0_0_10px_rgba(250,45,72,0.8)]"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Preview playhead"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(maxDuration * 10) / 10}
+                  aria-valuenow={Math.round(playheadTime * 10) / 10}
+                  aria-valuetext={formatTimestampInput(playheadTime)}
+                  onKeyDown={onPlayheadKeyDown}
+                  className="group pointer-events-none absolute inset-y-0 z-30 w-0 outline-none"
                   style={{ left: `${playheadPct}%` }}
-                  aria-hidden="true"
-                />
+                >
+                  <span className="pointer-events-none absolute inset-y-0 left-0 w-[2px] -translate-x-1/2 rounded-full bg-accent shadow-[0_0_10px_rgba(250,45,72,0.8)]" />
+                  <span
+                    aria-hidden="true"
+                    onPointerDown={beginPlayheadDrag}
+                    className={cn(
+                      'pointer-events-auto absolute inset-y-0 left-0 w-3 -translate-x-1/2 touch-none cursor-ew-resize',
+                      dragKind === 'playhead' && 'cursor-grabbing',
+                    )}
+                  />
+                  <span
+                    aria-hidden="true"
+                    onPointerDown={beginPlayheadDrag}
+                    className={cn(
+                      'pointer-events-auto absolute -top-[22px] left-0 flex h-5 w-9 -translate-x-1/2 touch-none cursor-ew-resize items-center justify-center',
+                      dragKind === 'playhead' && 'cursor-grabbing',
+                    )}
+                  >
+                    <span className="grid h-[14px] w-[14px] place-items-center rounded-full border border-white/80 bg-accent shadow-[0_2px_8px_rgba(250,45,72,0.65)] ring-1 ring-black/25 transition-transform group-focus-visible:scale-110 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-active:scale-110">
+                      <span className="h-[4px] w-[4px] rounded-full bg-white/90" />
+                    </span>
+                  </span>
+                </div>
               )}
             </>
           )}
@@ -675,7 +821,7 @@ function BestPartEditor({ track }: { track: Track }) {
           </label>
         </div>
         <p className="mt-2 text-[11.5px] leading-snug text-white/40">
-          Drag the handles or type exact times (m:ss). The original song is never changed.
+          Drag the red playhead to audition anywhere, move the handles, or type exact times (m:ss). The original song is never changed.
         </p>
 
         <div className="mt-5 flex items-center gap-2">

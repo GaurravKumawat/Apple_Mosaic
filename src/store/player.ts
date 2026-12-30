@@ -92,7 +92,7 @@ interface PlayerState extends PersistedPlayer {
   playShuffled: (tracks: Track[], context?: PlayContext) => void;
   playTrack: (track: Track, context?: PlayContext) => void;
   /** Play only the given section of a track (from "Play the Best Part"). */
-  playBestPart: (track: Track, opts: { start: number; end: number; context?: PlayContext }) => void;
+  playBestPart: (track: Track, opts: { start: number; end: number; from?: number; context?: PlayContext }) => void;
   /** Update (or clear) the active Best Part boundary while previewing. */
   setPlayRange: (range: { trackId: string; start: number; end: number } | null) => void;
   toggle: () => void;
@@ -1887,6 +1887,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const from = Math.max(0, Math.round(start * 1000) / 1000);
     const to = Math.round(end * 1000) / 1000;
     if (!(to > from + 0.05)) return;
+    // Optional starting position inside the clip (used by playhead scrubbing).
+    const requestedFrom = Number(opts?.from);
+    const startAt = Number.isFinite(requestedFrom)
+      ? Math.min(Math.max(requestedFrom, from), to - 0.05)
+      : from;
     const range = { trackId: track.id, start: from, end: to };
     const context = opts?.context || { type: 'single' as const, name: 'Best Part' };
     const st = get();
@@ -1895,15 +1900,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // Keep the current queue/context: just restart this song at its Best Part
       // and stop (advance) at the section's end.
       resetMix();
+      // Re-arm end handling: a previous Best Part preview may have already
+      // consumed the end for this load, which would otherwise let playback run
+      // straight past the section on replay.
+      endHandledForLoad = false;
       set({ playRange: range, error: null });
       const el = audio;
       const hasLoadedSource = !!el && !!el.getAttribute('src') && el.readyState > 0;
       if (!hasLoadedSource) {
-        pendingResume = from;
-        void loadAndPlay(from);
+        pendingResume = startAt;
+        void loadAndPlay(startAt);
         return;
       }
-      get().seek(from, { keepRange: true });
+      get().seek(startAt, { keepRange: true });
       get().play();
       return;
     }
@@ -1917,7 +1926,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       error: null,
     });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(startAt);
   },
 
   setPlayRange: (range) => {
@@ -1944,6 +1953,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const cur = currentOf(st);
     if (!cur || !audio) return;
     if (st.isPlaying) return;
+    // Resuming after the track's end (e.g. replaying a finished Best Part or a
+    // single-track queue) needs the end handler armed again for this load.
+    endHandledForLoad = false;
     if (crossfade) {
       const xf = crossfade;
       if (xf.pausedAt) {
@@ -2105,6 +2117,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     cancelFade();
     fadingOut = false;
     mixGain = 1;
+    // Scrubbing back (or replaying a trimmed section) must be able to trigger
+    // the end handler again.
+    endHandledForLoad = false;
     if (audio && audio.getAttribute('src') && audio.readyState > 0) {
       pendingSeek = { target: t, token: loadToken, at: performance.now() };
       try {
