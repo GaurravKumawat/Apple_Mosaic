@@ -14,6 +14,8 @@ import { AddToPlaylistModal, CreatePlaylistModal } from './components/Modals';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthModal } from './components/AuthModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { BestPartModal } from './components/BestPartModal';
+import { BestPartDownloadDialog } from './components/BestPartDownloadDialog';
 import { DesktopNowPlaying } from './components/DesktopNowPlaying';
 import { Home } from './pages/Home';
 import { New } from './pages/New';
@@ -64,11 +66,11 @@ function Shortcuts() {
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       const ui = useUIStore.getState();
-      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.nowPlayingOpen || ui.authOpen || !!ui.confirmDialog;
+      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.nowPlayingOpen || ui.authOpen || !!ui.confirmDialog || !!ui.bestPartTrack || !!ui.downloadPrompt;
 
       if (e.key === 'Escape') {
         // Overlays (menus, tray, settings, dialogs) close themselves first.
-        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen || ui.authOpen || ui.confirmDialog) return;
+        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen || ui.authOpen || ui.confirmDialog || ui.bestPartTrack || ui.downloadPrompt) return;
         if (ui.nowPlayingOpen) {
           ui.setNowPlayingOpen(false);
           return;
@@ -176,6 +178,8 @@ export default function App() {
       <CreatePlaylistModal />
       <AuthModal />
       <SettingsModal />
+      <BestPartModal />
+      <BestPartDownloadDialog />
       <ConfirmDialog />
 
       <NavigationBridge />

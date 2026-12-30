@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 import type { Track } from '../types';
-import { toast } from './ui';
+import { toast, useUIStore } from './ui';
 import { imgUrl } from '../lib/img';
 import { apiUrl } from '../lib/apiBase';
 import { resolveStream } from '../lib/api';
 import { useOfflineStore } from './offline';
 import { useSettingsStore } from './settings';
+import { useBestPartStore } from './bestPart';
 
 /**
  * Offline downloads.
@@ -306,6 +307,20 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
     if (!track?.id) return;
     void (async () => {
       try {
+        const bestPart = useBestPartStore.getState().parts[track.id];
+        if (bestPart) {
+          const choice = await useUIStore.getState().askBestPartDownload({
+            trackCount: 1,
+            bestPartTracks: [track],
+          });
+          if (!choice.confirmed) return;
+          if (choice.includeBestParts) {
+            toast(`Preparing “${track.title}” with its Best Part…`, 'info');
+            const { startBestPartArchiveDownload } = await import('../lib/bulkDownload');
+            await startBestPartArchiveDownload(track, bestPart);
+            return;
+          }
+        }
         const { blob } = await fetchTrackBlob(track);
         const href = URL.createObjectURL(blob);
         const a = document.createElement('a');

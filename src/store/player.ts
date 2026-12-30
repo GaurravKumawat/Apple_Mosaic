@@ -81,16 +81,26 @@ interface PlayerState extends PersistedPlayer {
   sleepRemaining: number;
   /** Duration originally chosen for the timed sleep timer (0 when not timed). */
   sleepMinutes: number;
+  /**
+   * Ephemeral playback boundary for "Play the Best Part": playback of the
+   * current track starts at `start` and finishes (advances/stops) at `end`.
+   * Not persisted; cleared on track change or manual seek.
+   */
+  playRange: { trackId: string; start: number; end: number } | null;
 
   playQueue: (tracks: Track[], startIndex?: number, context?: PlayContext) => void;
   playShuffled: (tracks: Track[], context?: PlayContext) => void;
   playTrack: (track: Track, context?: PlayContext) => void;
+  /** Play only the given section of a track (from "Play the Best Part"). */
+  playBestPart: (track: Track, opts: { start: number; end: number; context?: PlayContext }) => void;
+  /** Update (or clear) the active Best Part boundary while previewing. */
+  setPlayRange: (range: { trackId: string; start: number; end: number } | null) => void;
   toggle: () => void;
   play: () => void;
   pause: () => void;
   next: (auto?: boolean) => void;
   prev: () => void;
-  seek: (seconds: number) => void;
+  seek: (seconds: number, opts?: { keepRange?: boolean }) => void;
   seekBy: (delta: number) => void;
   setVolume: (v: number) => void;
   toggleMute: () => void;
@@ -939,7 +949,11 @@ function afterTrackStarted() {
   const now = usePlayerStore.getState();
   const cur = currentOf(now);
   if (cur) useLibraryStore.getState().addRecent(cur);
+  // A Best Part is a bounded clip: don't pull in endless autoplay tracks while
+  // it is playing (a standalone Best Part should simply stop at its end).
+  const rangeActive = !!(now.playRange && cur && now.playRange.trackId === cur.id);
   prefetchNext();
+  if (rangeActive) return;
   ensureAutoplayInternal();
   if (now.autoplay && now.queue.length > 1 && now.index >= now.queue.length - 2 && !autoInflight) {
     const last = now.queue[now.queue.length - 1];
@@ -1300,7 +1314,7 @@ function finishQueueEnd() {
   }
   resetMix();
   applyVolume();
-  usePlayerStore.setState({ isPlaying: false, progress: 0, isBuffering: false, isCrossfading: false });
+  usePlayerStore.setState({ isPlaying: false, progress: 0, isBuffering: false, isCrossfading: false, playRange: null });
   syncMediaSessionState(false);
   persistNow();
 }
@@ -1409,6 +1423,8 @@ async function loadAndPlay(resumeAt = 0) {
   crossfadeAttemptedToken = -1;
   const st = usePlayerStore.getState();
   const track = currentOf(st);
+  const playRange = st.playRange && track && st.playRange.trackId === track.id ? st.playRange : null;
+  if (st.playRange && !playRange) usePlayerStore.setState({ playRange: null });
   const token = ++loadToken;
   candidates = [];
   candidateIndex = 0;
@@ -1420,6 +1436,13 @@ async function loadAndPlay(resumeAt = 0) {
   lastDurationWatchAdvanceAt = 0;
   pendingSeek = null;
   pendingResume = Math.max(0, resumeAt);
+  if (playRange) {
+    // "Play the Best Part": start at the section start and never load past it.
+    const lo = Math.max(0, playRange.start);
+    const hi = Math.max(lo, playRange.end - 0.15);
+    if (pendingResume <= 0.01) pendingResume = lo;
+    pendingResume = Math.min(Math.max(pendingResume, lo), hi);
+  }
   if (track?.duration && pendingResume > track.duration) {
     pendingResume = Math.max(0, track.duration - 0.35);
   }
@@ -1533,11 +1556,19 @@ function handleEnded(forced = false) {
   }
   if (st.repeat === 'one' && audio) {
     resetMix();
+    const cur = currentOf(st);
+    const activeRange = st.playRange && cur && st.playRange.trackId === cur.id ? st.playRange : null;
+    let restartAt = 0;
+    if (activeRange) {
+      restartAt = Math.max(0, activeRange.start);
+      if (cur && cur.duration > 0) restartAt = Math.min(restartAt, Math.max(0, cur.duration - 0.35));
+    }
     try {
-      audio.currentTime = 0;
+      audio.currentTime = restartAt;
     } catch {
       /* ignore */
     }
+    if (activeRange) usePlayerStore.setState({ progress: restartAt });
     endHandledForLoad = false;
     lastDurationWatchTime = 0;
     lastDurationWatchAdvanceAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1600,6 +1631,21 @@ function wireDeck(el: HTMLAudioElement) {
       }
     }
     const time = dur > 0 ? Math.min(el.currentTime, dur) : el.currentTime;
+    const activeRange = s.playRange && s.playRange.trackId === cur.id ? s.playRange : null;
+    if (activeRange && s.isPlaying && !crossfade) {
+      const rangeEnd = dur > 0 ? Math.min(activeRange.end, dur) : activeRange.end;
+      const nearTrackEnd = dur > 0 && rangeEnd >= dur - 0.15;
+      // "Play the Best Part": finish the track at the section end instead of
+      // playing the rest of the song. (When the section ends at the natural
+      // track end we let the normal `ended` event advance the queue.)
+      if (el.currentTime >= rangeEnd - 0.05 && !nearTrackEnd) {
+        const stopAt = Math.max(0, rangeEnd);
+        usePlayerStore.setState({ progress: stopAt });
+        syncMediaSessionPosition(stopAt, dur, true);
+        handleEnded(true);
+        return;
+      }
+    }
     usePlayerStore.setState({ progress: time });
     schedulePersist();
     syncMediaSessionPosition(time, dur);
@@ -1614,7 +1660,9 @@ function wireDeck(el: HTMLAudioElement) {
 
     // True overlapping crossfade: pre-warm the next track early, then overlay
     // and equal-power blend both decks during the final seconds of this track.
+    // (Best Part playback ends cleanly at its trim point instead of blending.)
     if (
+      !activeRange &&
       s.spatialMix &&
       s.isPlaying &&
       remaining > 0.12 &&
@@ -1796,6 +1844,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   sleepEndsAt: 0,
   sleepRemaining: 0,
   sleepMinutes: 0,
+  playRange: null,
 
   playQueue: (tracks, startIndex = 0, context) => {
     const list = (tracks || []).filter((t) => t && t.id).map((t) => ({ ...t }));
@@ -1808,7 +1857,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       start = 0;
     }
     resetMix();
-    set({ queue, index: start, autoStart: -1, context: context || { type: 'queue', name: 'Queue' }, error: null });
+    set({ queue, index: start, autoStart: -1, playRange: null, context: context || { type: 'queue', name: 'Queue' }, error: null });
     persistNow();
     void loadAndPlay(0);
     ensureAutoplayInternal();
@@ -1819,7 +1868,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!list.length) return;
     const queue = shuffleArray(list).map((t) => ({ ...t }));
     resetMix();
-    set({ queue, index: 0, autoStart: -1, shuffle: true, context: context || { type: 'queue', name: 'Queue' }, error: null });
+    set({ queue, index: 0, autoStart: -1, shuffle: true, playRange: null, context: context || { type: 'queue', name: 'Queue' }, error: null });
     persistNow();
     void loadAndPlay(0);
     ensureAutoplayInternal();
@@ -1828,6 +1877,65 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playTrack: (track, context) => {
     if (!track || !track.id) return;
     get().playQueue([track], 0, context || { type: 'single', name: 'Single' });
+  },
+
+  playBestPart: (track, opts) => {
+    if (!track || !track.id) return;
+    const start = Number(opts?.start);
+    const end = Number(opts?.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    const from = Math.max(0, Math.round(start * 1000) / 1000);
+    const to = Math.round(end * 1000) / 1000;
+    if (!(to > from + 0.05)) return;
+    const range = { trackId: track.id, start: from, end: to };
+    const context = opts?.context || { type: 'single' as const, name: 'Best Part' };
+    const st = get();
+    const cur = currentOf(st);
+    if (cur && cur.id === track.id) {
+      // Keep the current queue/context: just restart this song at its Best Part
+      // and stop (advance) at the section's end.
+      resetMix();
+      set({ playRange: range, error: null });
+      const el = audio;
+      const hasLoadedSource = !!el && !!el.getAttribute('src') && el.readyState > 0;
+      if (!hasLoadedSource) {
+        pendingResume = from;
+        void loadAndPlay(from);
+        return;
+      }
+      get().seek(from, { keepRange: true });
+      get().play();
+      return;
+    }
+    resetMix();
+    set({
+      queue: [{ ...track }],
+      index: 0,
+      autoStart: -1,
+      playRange: range,
+      context,
+      error: null,
+    });
+    persistNow();
+    void loadAndPlay(0);
+  },
+
+  setPlayRange: (range) => {
+    const st = get();
+    if (!range) {
+      if (st.playRange) set({ playRange: null });
+      return;
+    }
+    const cur = currentOf(st);
+    if (!cur || cur.id !== range.trackId) return;
+    const start = Number(range.start);
+    const end = Number(range.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    const dur = cur.duration > 0 ? cur.duration : 0;
+    const from = Math.max(0, dur > 0 ? Math.min(start, dur) : start);
+    const to = dur > 0 ? Math.min(end, dur) : end;
+    if (!(to > from + 0.05)) return;
+    set({ playRange: { trackId: range.trackId, start: from, end: to } });
   },
 
   play: () => {
@@ -1937,13 +2045,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } else if (auto && st.repeat === 'off') {
       // End of the queue. With Autoplay (∞) on, fetch more similar music from
       // the last track and keep going forever; otherwise stop cleanly.
-      if (st.autoplay) {
+      // A standalone "Play the Best Part" clip just stops at its end.
+      const curTrack = currentOf(st);
+      const standaloneBestPart = !!(st.playRange && curTrack && st.playRange.trackId === curTrack.id && qLen === 1);
+      if (st.autoplay && !standaloneBestPart) {
         const seed = st.queue[qLen - 1]?.id;
         if (seed) {
           void appendRadio(seed).then(() => {
             const now = usePlayerStore.getState();
             if (now.index + 1 < now.queue.length) {
-              usePlayerStore.setState({ index: now.index + 1 });
+              usePlayerStore.setState({ index: now.index + 1, playRange: null });
               persistNow();
               void loadAndPlay(0);
             } else {
@@ -1958,7 +2069,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } else {
       ni = 0;
     }
-    set({ index: ni });
+    set({ index: ni, playRange: null });
     persistNow();
     void loadAndPlay(0);
   },
@@ -1966,19 +2077,27 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   prev: () => {
     const st = get();
     if (!st.queue.length) return;
+    const cur = currentOf(st);
+    const activeRange = st.playRange && cur && st.playRange.trackId === cur.id ? st.playRange : null;
+    if (activeRange) {
+      // Previous inside a Best Part always returns to the section's start.
+      st.seek(activeRange.start, { keepRange: true });
+      return;
+    }
     if (st.progress > 3 || st.queue.length === 1) {
       st.seek(0);
       return;
     }
     resetMix();
     const ni = st.index > 0 ? st.index - 1 : st.repeat === 'all' ? st.queue.length - 1 : 0;
-    set({ index: ni });
+    set({ index: ni, playRange: null });
     persistNow();
     void loadAndPlay(0);
   },
 
-  seek: (seconds) => {
+  seek: (seconds, opts) => {
     const st = get();
+    const keepRange = opts?.keepRange === true;
     const dur = currentOf(st)?.duration || st.duration || 0;
     const t = Math.max(0, Math.min(dur || seconds, seconds));
     // Manual seeks cancel an in-progress crossfade/fade and restore full volume.
@@ -2000,7 +2119,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       pendingResume = t;
     }
     applyVolume();
-    set({ progress: t });
+    // A manual scrub takes over from "Play the Best Part" (previews keep it).
+    set(keepRange ? { progress: t } : { progress: t, playRange: null });
     syncMediaSessionPosition(t, dur, true);
     schedulePersist();
   },
@@ -2158,7 +2278,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
     resetMix();
-    set({ index: i, error: null });
+    set({ index: i, error: null, playRange: null });
     persistNow();
     void loadAndPlay(0);
   },
@@ -2224,7 +2344,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (i === st.index) {
       const ni = Math.min(st.index, q.length - 1);
       resetMix();
-      set({ queue: q, index: ni, autoStart });
+      set({ queue: q, index: ni, autoStart, playRange: null });
       persistNow();
       void loadAndPlay(0);
     } else {
@@ -2264,7 +2384,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   stop: () => {
     stopEngine();
-    set({ isPlaying: false, isLoading: false, isBuffering: false, progress: 0 });
+    set({ isPlaying: false, isLoading: false, isBuffering: false, progress: 0, playRange: null });
     persistNow();
   },
 

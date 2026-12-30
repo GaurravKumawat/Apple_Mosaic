@@ -9,10 +9,14 @@
 import fs from 'node:fs';
 import { once } from 'node:events';
 import {
+  getBestPartTaggedTrack,
+  getPreparedBestPartError,
+  getPreparedBestPartTrack,
   getPreparedTaggedTrack,
   getTaggedTrack,
   listPreparedTrackIds,
   listTaggedTrackIds,
+  normalizeBestPart,
   removePreparedJob,
 } from './tagger.mjs';
 
@@ -283,6 +287,29 @@ export async function streamBulkZip(
         const entryName = uniqueEntryName(filename, usedNames);
         await addFile(entryName, filePath);
         console.log(`[bulk] ${i + 1}/${list.length} ${cached ? 'cached' : 'tagged'} ${entryName}`);
+
+        // Optional trimmed "Best Part" copy placed right after the full song.
+        const bestRange = normalizeBestPart(track.bestPart, track.duration);
+        if (bestRange) {
+          try {
+            let bestTagged;
+            if (job) {
+              bestTagged = await getPreparedBestPartTrack(job, trackId);
+              if (!bestTagged) {
+                const recorded = await getPreparedBestPartError(job, trackId);
+                throw new Error(recorded || 'Could not include this Best Part');
+              }
+            } else {
+              bestTagged = await getBestPartTaggedTrack(track, bestRange, { quality });
+            }
+            const bestEntry = uniqueEntryName(bestTagged.filename, usedNames);
+            await addFile(bestEntry, bestTagged.path);
+            console.log(`[bulk] ${i + 1}/${list.length} best part ${bestEntry}`);
+          } catch (err) {
+            failed.push(`${track.title || track.id} (Best Part): ${err?.message || 'failed'}`);
+            console.warn(`[bulk] ${i + 1}/${list.length} best part failed ${track.title || track.id}: ${err?.message || err}`);
+          }
+        }
       } catch (err) {
         lastCached = !!job;
         if (!job) uncachedDone++;

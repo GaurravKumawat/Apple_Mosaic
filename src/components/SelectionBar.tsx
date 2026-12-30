@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { CheckCheck, Download, Loader2, X } from 'lucide-react';
 import { startBulkDownload, type BulkProgress } from '../lib/bulkDownload';
-import { toast } from '../store/ui';
+import { toast, useUIStore } from '../store/ui';
+import { useBestPartStore } from '../store/bestPart';
 import type { TrackSelection } from '../hooks/useTrackSelection';
 
 /**
@@ -29,18 +30,37 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
     setSubmitting(true);
     setProgress({ phase: 'preparing', done: 0, total: count, index: 1 });
     setPacingEnd(0);
-    void startBulkDownload(selectedTracks, label, {
-      onProgress: (p) => {
-        setProgress(p);
-        if (p.phase === 'pacing' && p.waitMs) {
-          setPacingEnd(Date.now() + p.waitMs);
-          setPacingLeft(p.waitMs);
-        } else {
-          setPacingEnd(0);
+    void (async () => {
+      try {
+        // If any selected track has a saved Best Part, let the listener choose
+        // whether the trimmed Best Parts should be included in the ZIP.
+        const savedParts = useBestPartStore.getState().parts;
+        const withBestPart = selectedTracks.filter((t) => !!savedParts[t.id]);
+        let includeBestParts = false;
+        if (withBestPart.length) {
+          const choice = await useUIStore.getState().askBestPartDownload({
+            trackCount: selectedTracks.length,
+            bestPartTracks: withBestPart,
+          });
+          if (!choice.confirmed) {
+            setSubmitting(false);
+            setProgress(null);
+            return;
+          }
+          includeBestParts = choice.includeBestParts;
         }
-      },
-    })
-      .then((ok) => {
+        const ok = await startBulkDownload(selectedTracks, label, {
+          includeBestParts,
+          onProgress: (p) => {
+            setProgress(p);
+            if (p.phase === 'pacing' && p.waitMs) {
+              setPacingEnd(Date.now() + p.waitMs);
+              setPacingLeft(p.waitMs);
+            } else {
+              setPacingEnd(0);
+            }
+          },
+        });
         if (!ok) {
           setSubmitting(false);
           setProgress(null);
@@ -50,14 +70,14 @@ export function SelectionBar({ selection, label = 'Apple Music' }: { selection: 
         setPacingEnd(0);
         // The browser download manager takes over from here; leave selection mode shortly after.
         window.setTimeout(() => finish(), 1500);
-      })
-      .catch((err) => {
+      } catch (err) {
         setSubmitting(false);
         setProgress(null);
         setPacingEnd(0);
         const message = err instanceof Error ? err.message : '';
         toast(message ? `Couldn't start bulk download — ${message}` : `Couldn't start bulk download`, 'alert');
-      });
+      }
+    })();
   };
 
   let buttonLabel = `Download .m4a${count ? ` (${count})` : ''}`;

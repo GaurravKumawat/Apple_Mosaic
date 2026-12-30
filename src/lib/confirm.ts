@@ -18,6 +18,14 @@ export const confirmRemoveRecentSearch = (query: string) =>
     destructive: true,
   });
 
+export const confirmDeleteBestPart = (title: string) =>
+  confirmAction({
+    title: 'Delete Best Part?',
+    message: `Remove the saved Best Part for “${title}”? The full song stays unchanged.`,
+    confirmLabel: 'Delete',
+    destructive: true,
+  });
+
 export const confirmClearQueue = () =>
   confirmAction({
     title: 'Clear queue?',

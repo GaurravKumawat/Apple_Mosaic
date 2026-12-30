@@ -1,17 +1,18 @@
 import type { ReactNode } from 'react';
 import {
   Play, ListPlus, ListEnd, Heart, HeartOff, Disc3, User, Trash2, Copy, FolderPlus, Shuffle, ExternalLink, Music2,
-  Download, HardDriveDownload, Loader2, CheckCircle2, Moon,
+  Download, HardDriveDownload, Loader2, CheckCircle2, Moon, Scissors, Sparkles,
 } from 'lucide-react';
 import type { AlbumCard, ArtistCard, PlaylistCard, Track } from '../types';
 import { usePlayerStore, type SleepMode } from '../store/player';
 import { useLibraryStore } from '../store/library';
 import { useDownloadsStore } from '../store/downloads';
+import { useBestPartStore } from '../store/bestPart';
 import { openMenu, useUIStore, type MenuItem } from '../store/ui';
 import { navigateTo } from './nav';
 import { formatTime } from './format';
 import {
-  confirmRemoveDownload, confirmRemoveFromPlaylist, confirmRemoveFromQueue,
+  confirmDeleteBestPart, confirmRemoveDownload, confirmRemoveFromPlaylist, confirmRemoveFromQueue,
 } from './confirm';
 
 const ic = (node: ReactNode) => <span className="[&>svg]:h-[17px] [&>svg]:w-[17px]">{node}</span>;
@@ -82,12 +83,46 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuI
     { label: 'Play Next', icon: ic(<ListEnd />), onSelect: () => player.playNext(track) },
     { label: 'Add to Queue', icon: ic(<ListPlus />), onSelect: () => player.addToQueue(track) },
     { separator: true },
-    {
-      label: 'Add to Playlist…',
-      icon: ic(<FolderPlus />),
-      onSelect: () => useUIStore.getState().setAddToPlaylistTrack(track),
-    },
   ];
+
+  // Best Part: trim a song to its favourite section, then replay just that part.
+  const bestPart = useBestPartStore.getState().parts[track.id];
+  if (bestPart) {
+    items.push({
+      label: 'Play the Best Part',
+      icon: ic(<Sparkles />),
+      hint: `${formatTime(bestPart.start)}–${formatTime(bestPart.end)}`,
+      onSelect: () => player.playBestPart(track, { start: bestPart.start, end: bestPart.end }),
+    });
+    items.push({
+      label: 'Edit Best Part…',
+      icon: ic(<Scissors />),
+      onSelect: () => useUIStore.getState().openBestPart(track),
+    });
+    items.push({
+      label: 'Delete Best Part',
+      icon: ic(<Trash2 />),
+      danger: true,
+      onSelect: () => {
+        void confirmDeleteBestPart(track.title).then((ok) => {
+          if (ok) useBestPartStore.getState().removePart(track.id);
+        });
+      },
+    });
+  } else {
+    items.push({
+      label: 'Set Best Part…',
+      icon: ic(<Scissors />),
+      onSelect: () => useUIStore.getState().openBestPart(track),
+    });
+  }
+
+  items.push({ separator: true });
+  items.push({
+    label: 'Add to Playlist…',
+    icon: ic(<FolderPlus />),
+    onSelect: () => useUIStore.getState().setAddToPlaylistTrack(track),
+  });
   const liked = lib.isLiked(track.id);
   items.push({
     label: liked ? 'Remove from Liked Songs' : 'Add to Liked Songs',

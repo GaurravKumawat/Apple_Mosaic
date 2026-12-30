@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { ReactNode } from 'react';
+import type { Track } from '../types';
 
 export interface MenuItem {
   label?: string;
@@ -37,6 +38,20 @@ export interface ConfirmOptions {
 
 export interface ConfirmDialogState extends ConfirmOptions {
   resolve: (confirmed: boolean) => void;
+}
+
+export interface BestPartDownloadResult {
+  confirmed: boolean;
+  includeBestParts: boolean;
+}
+
+export interface BestPartDownloadPrompt {
+  id: number;
+  /** How many tracks the user is downloading in total (1 for a single song). */
+  trackCount: number;
+  /** The subset of selected tracks that have a saved Best Part. */
+  bestPartTracks: Track[];
+  resolve: (result: BestPartDownloadResult) => void;
 }
 
 interface UIState {
@@ -79,6 +94,16 @@ interface UIState {
   /** Mobile bottom-sheet track actions tray. */
   trayTrack: any | null;
   setTrayTrack: (t: any | null) => void;
+
+  /** Track open in the "Best Part" trim editor. */
+  bestPartTrack: Track | null;
+  openBestPart: (track: Track) => void;
+  closeBestPart: () => void;
+
+  /** Popup shown before download when any selected track has a saved Best Part. */
+  downloadPrompt: BestPartDownloadPrompt | null;
+  askBestPartDownload: (options: { trackCount: number; bestPartTracks: Track[] }) => Promise<BestPartDownloadResult>;
+  resolveBestPartDownload: (result: BestPartDownloadResult) => void;
 
   createPlaylistOpen: boolean;
   setCreatePlaylistOpen: (open: boolean) => void;
@@ -150,6 +175,34 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   trayTrack: null,
   setTrayTrack: (t) => set({ trayTrack: t }),
+
+  bestPartTrack: null,
+  openBestPart: (track) => {
+    if (!track || !track.id) return;
+    set({ bestPartTrack: track, trayTrack: null, menu: null });
+  },
+  closeBestPart: () => set({ bestPartTrack: null }),
+
+  downloadPrompt: null,
+  askBestPartDownload: (options) =>
+    new Promise<BestPartDownloadResult>((resolve) => {
+      const previous = get().downloadPrompt;
+      if (previous) previous.resolve({ confirmed: false, includeBestParts: false });
+      set({
+        downloadPrompt: {
+          id: Date.now() + Math.random(),
+          trackCount: Math.max(1, Number(options.trackCount) || 1),
+          bestPartTracks: Array.isArray(options.bestPartTracks) ? options.bestPartTracks : [],
+          resolve,
+        },
+      });
+    }),
+  resolveBestPartDownload: (result) => {
+    const current = get().downloadPrompt;
+    if (!current) return;
+    set({ downloadPrompt: null });
+    current.resolve(result);
+  },
 
   createPlaylistOpen: false,
   setCreatePlaylistOpen: (open) => set({ createPlaylistOpen: open }),

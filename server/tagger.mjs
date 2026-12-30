@@ -95,6 +95,27 @@ function sanitizePart(value) {
     .trim();
 }
 
+/**
+ * Validate a Best Part trim range ({ start, end } in seconds) coming from the
+ * client. Returns a clean { start, end } or null when it is unusable.
+ */
+export function normalizeBestPart(raw, duration = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  let start = Number(raw.start);
+  let end = Number(raw.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  start = Math.max(0, Math.round(start * 1000) / 1000);
+  end = Math.round(end * 1000) / 1000;
+  const dur = Number(duration);
+  if (Number.isFinite(dur) && dur > 0) {
+    start = Math.min(start, dur);
+    end = Math.min(end, dur);
+  }
+  if (!(end - start >= 0.5)) return null;
+  if (end - start > 6 * 60 * 60) return null;
+  return { start, end };
+}
+
 function cleanTitle(raw) {
   const s = String(raw || '').trim();
   const cleaned = s
@@ -181,17 +202,26 @@ async function fetchImage(url) {
   }
 }
 
-function taggedFilename({ trackNo, artists, title }) {
+function taggedFilename({ trackNo, artists, title, suffix = '' }) {
   const num = trackNo ? `${String(trackNo).padStart(2, '0')} - ` : '';
   const artist = sanitizePart(artists[0] || artists.join(', ') || 'Unknown Artist');
   const name = sanitizePart(title || 'Untitled');
-  const base = `${num}${artist} - ${name}`.slice(0, 120).trim() || 'Track';
+  const prefix = `${num}${artist} - `;
+  // Keep the " (Best Part)" suffix even when a long title needs truncating.
+  const room = Math.max(12, 120 - prefix.length - suffix.length);
+  const base = `${prefix}${name.slice(0, room).trim()}${suffix}`.trim() || 'Track';
   return `${base}.m4a`;
 }
 
-async function buildTaggedTrack(track, { quality = 'standard', baseOverride = null, outPathOverride = '' } = {}) {
+async function buildTaggedTrack(
+  track,
+  { quality = 'standard', baseOverride = null, outPathOverride = '', trim = null } = {},
+) {
   const id = String(track?.id || '');
   if (!/^[\w-]{6,20}$/.test(id)) throw new Error('Invalid track id');
+
+  const bestPart = trim ? normalizeBestPart(trim, track?.duration) : null;
+  if (trim && !bestPart) throw new Error('Invalid Best Part range');
 
   const title = cleanTitle(track.title) || 'Unknown Title';
   const artists = normalizeArtists(track);
@@ -222,6 +252,8 @@ async function buildTaggedTrack(track, { quality = 'standard', baseOverride = nu
   ]);
 
   const albumName = albumNameRaw || info?.title || '';
+  const variantSuffix = bestPart ? ' (Best Part)' : '';
+  const displayTitle = `${title}${variantSuffix}`;
   let cover = null;
   for (const url of [art?.url, track.thumbnail]) {
     if (!url) continue;
@@ -248,13 +280,14 @@ async function buildTaggedTrack(track, { quality = 'standard', baseOverride = nu
           lyrics: lyrics || '',
           cover: art?.url || (cover ? 'fallback' : ''),
           base: base.path,
+          trim: bestPart || '',
         }),
       )
       .digest('hex')
       .slice(0, 16);
     outPath = path.join(CACHE_DIR, `${id}-${sig}.m4a`);
   }
-  const filename = taggedFilename({ trackNo: info?.trackNo, artists, title });
+  const filename = taggedFilename({ trackNo: info?.trackNo, artists, title, suffix: variantSuffix });
 
   if (await usableFile(outPath)) return { path: outPath, filename, cached: true };
   await fsp.mkdir(path.dirname(outPath), { recursive: true });
@@ -263,7 +296,9 @@ async function buildTaggedTrack(track, { quality = 'standard', baseOverride = nu
   const tmpOut = path.join(path.dirname(outPath), `${id}-${token}.tmp.m4a`);
   let tmpCover = '';
   try {
-    const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', base.path];
+    const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+    if (bestPart) args.push('-ss', String(bestPart.start));
+    args.push('-i', base.path);
     if (cover) {
       tmpCover = path.join(path.dirname(outPath), `${id}-${token}.cover${cover.ext}`);
       await fsp.writeFile(tmpCover, cover.buf);
@@ -273,13 +308,14 @@ async function buildTaggedTrack(track, { quality = 'standard', baseOverride = nu
     if (cover) {
       args.push('-map', '1:v:0', '-c:v', 'mjpeg', '-q:v', '2', '-disposition:v:0', 'attached_pic');
     }
+    if (bestPart) args.push('-t', String(Math.max(0.1, bestPart.end - bestPart.start)));
     args.push('-c:a', 'copy');
     const meta = (key, value) => {
       if (value === undefined || value === null) return;
       const text = String(value).trim();
       if (text) args.push('-metadata', `${key}=${text}`);
     };
-    meta('title', title);
+    meta('title', displayTitle);
     meta('artist', artistLine);
     meta('album_artist', albumArtist);
     meta('album', albumName);
@@ -327,6 +363,16 @@ export async function getTaggedTrack(track, { quality = 'standard' } = {}) {
 }
 
 /**
+ * Resolve (and cache) a trimmed "Best Part" .m4a for a track payload.
+ * @param {{id:string,title?:string,artists?:any[],album?:any,duration?:number,thumbnail?:string}} track
+ * @param {{start:number,end:number}} range
+ * @param {{quality?:string}} opts
+ */
+export async function getBestPartTaggedTrack(track, range, { quality = 'standard' } = {}) {
+  return buildTaggedTrack(track, { quality, trim: range });
+}
+
+/**
  * Tag a track whose audio was fetched by the browser (for hosts where the
  * backend itself cannot reach YouTube/proxies). Files are stored under a
  * per-job directory and consumed by the final streaming ZIP request.
@@ -337,21 +383,47 @@ export async function prepareTaggedTrack(track, audioBuffer, { quality = 'standa
   if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 20_000) {
     throw new Error('Downloaded audio file was empty');
   }
+  const hasBestPart = track?.bestPart !== undefined && track?.bestPart !== null;
+  const bestPart = hasBestPart ? normalizeBestPart(track.bestPart, track?.duration) : null;
+  if (hasBestPart && !bestPart) throw new Error('Invalid Best Part range');
+
   const dir = jobDirFor(jobId);
   await fsp.mkdir(dir, { recursive: true });
   await sweepStaleJobs();
   const basePath = path.join(dir, `${id}.source.m4a`);
   await fsp.writeFile(basePath, audioBuffer);
   const outPath = path.join(dir, `${id}.tagged.m4a`);
-  const result = await buildTaggedTrack(track, {
-    quality,
-    baseOverride: { path: basePath, source: 'browser' },
-    outPathOverride: outPath,
-  });
-  await fsp.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ filename: result.filename, savedAt: Date.now() }));
-  // The raw upload is no longer needed once the tagged copy exists.
-  fsp.rm(basePath, { force: true }).catch(() => {});
-  return result;
+  const baseOverride = { path: basePath, source: 'browser' };
+  try {
+    const result = await buildTaggedTrack(track, {
+      quality,
+      baseOverride,
+      outPathOverride: outPath,
+    });
+
+    const meta = { filename: result.filename, savedAt: Date.now() };
+    if (bestPart) {
+      try {
+        const bestPath = path.join(dir, `${id}.best.m4a`);
+        const best = await buildTaggedTrack(track, {
+          quality,
+          baseOverride,
+          outPathOverride: bestPath,
+          trim: bestPart,
+        });
+        meta.bestFilename = best.filename;
+        meta.bestPart = bestPart;
+      } catch (err) {
+        // The full song is still usable; surface the Best Part failure in the ZIP report.
+        meta.bestError = String(err?.message || 'Could not create the Best Part');
+      }
+    }
+    await fsp.writeFile(path.join(dir, `${id}.json`), JSON.stringify(meta));
+    return result;
+  } finally {
+    // The raw upload is no longer needed once the tagged copy exists.
+    fsp.rm(basePath, { force: true }).catch(() => {});
+  }
 }
 
 /** Track ids that were successfully prepared for a bulk job. */
@@ -388,6 +460,40 @@ export async function getPreparedTaggedTrack(jobId, trackId) {
     return { path: filePath, filename, cached: true };
   } catch {
     return null;
+  }
+}
+
+/** Look up the Best Part copy prepared for a track in a bulk job. */
+export async function getPreparedBestPartTrack(jobId, trackId) {
+  try {
+    const id = String(trackId || '');
+    if (!/^[\w-]{6,20}$/.test(id)) return null;
+    const dir = jobDirFor(jobId);
+    const filePath = path.join(dir, `${id}.best.m4a`);
+    if (!(await usableFile(filePath))) return null;
+    let filename = `${id} (Best Part).m4a`;
+    try {
+      const meta = JSON.parse(await fsp.readFile(path.join(dir, `${id}.json`), 'utf8'));
+      if (meta?.bestFilename) filename = String(meta.bestFilename);
+    } catch {
+      /* use fallback filename */
+    }
+    return { path: filePath, filename, cached: true };
+  } catch {
+    return null;
+  }
+}
+
+/** Return why the Best Part copy for a prepared track is missing, if recorded. */
+export async function getPreparedBestPartError(jobId, trackId) {
+  try {
+    const id = String(trackId || '');
+    if (!/^[\w-]{6,20}$/.test(id)) return '';
+    const dir = jobDirFor(jobId);
+    const meta = JSON.parse(await fsp.readFile(path.join(dir, `${id}.json`), 'utf8'));
+    return meta?.bestError ? String(meta.bestError) : '';
+  } catch {
+    return '';
   }
 }
 
