@@ -3,9 +3,12 @@ import { createPortal } from 'react-dom';
 import { Artwork } from './Artwork';
 import { LyricsView } from './LyricsView';
 import {
-  BottomToolbar, PanelTrackHeader, ProgressBlock, QueueScreen, TitleRow, Transport, type NowPlayingView,
+  BestPartBadge, BottomToolbar, PanelTrackHeader, ProgressBlock, QueueScreen, TitleRow, Transport, type NowPlayingView,
 } from './NowPlayingShared';
 import { artworkQueryForTrack } from '../lib/artwork';
+import {
+  activePlayRange, clipProgressForTrack, playRangeBounds, trackTimeForClip,
+} from '../lib/bestPart';
 import { cn } from '../lib/format';
 import { useArtwork } from '../hooks/useArtwork';
 import { usePalette } from '../hooks/usePalette';
@@ -42,6 +45,7 @@ export function FullscreenPlayer() {
   const isBuffering = usePlayerStore((s) => s.isBuffering);
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
+  const playRange = usePlayerStore((s) => s.playRange);
   const error = usePlayerStore((s) => s.error);
 
   const [entered, setEntered] = useState(false);
@@ -169,7 +173,21 @@ export function FullscreenPlayer() {
   if (!track || (!fullscreen && !previewing)) return null;
 
   const st = usePlayerStore.getState();
-  const max = track.duration > 0 ? track.duration : duration || 0;
+  const fullDuration = track.duration > 0 ? track.duration : duration || 0;
+  const activeRange = activePlayRange(playRange, track.id);
+  const rangeBounds = activeRange ? playRangeBounds(activeRange, fullDuration) : null;
+  // While a Best Part is active the fullscreen player presents the trimmed clip
+  // as its own track: 0:00 → clip length, never the original song's timeline.
+  const max = rangeBounds ? rangeBounds.duration : fullDuration;
+  const shownProgress = rangeBounds ? clipProgressForTrack(progress, activeRange, fullDuration) : progress;
+  const seekFromTimeline = (t: number) => {
+    const player = usePlayerStore.getState();
+    if (activeRange) {
+      player.seek(trackTimeForClip(t, activeRange, fullDuration), { keepRange: true, exact: true });
+    } else {
+      player.seek(t);
+    }
+  };
   const busy = isLoading || isBuffering;
   const [pr, pg, pb] = palette.base;
   const [dr, dg, db] = palette.dark;
@@ -271,9 +289,17 @@ export function FullscreenPlayer() {
 
             <ProgressBlock
               className="mt-4"
-              progress={progress}
+              progress={shownProgress}
               duration={max}
-              onSeek={(t) => st.seek(t)}
+              onSeek={seekFromTimeline}
+              badge={
+                activeRange ? (
+                  <BestPartBadge
+                    range={rangeBounds ? { trackId: track.id, start: rangeBounds.start, end: rangeBounds.end } : activeRange}
+                    onClick={() => usePlayerStore.getState().exitBestPart()}
+                  />
+                ) : undefined
+              }
             />
 
             <Transport

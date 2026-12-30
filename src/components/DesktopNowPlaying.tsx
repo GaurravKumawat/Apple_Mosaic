@@ -4,9 +4,12 @@ import { Music2, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import { Artwork } from './Artwork';
 import { LyricsView } from './LyricsView';
 import {
-  BottomToolbar, PillControls, ProgressBlock, TrackActionButtons, Transport, UpNextList,
+  BestPartBadge, BottomToolbar, PillControls, ProgressBlock, TrackActionButtons, Transport, UpNextList,
 } from './NowPlayingShared';
 import { artworkQueryForTrack } from '../lib/artwork';
+import {
+  activePlayRange, clipProgressForTrack, playRangeBounds, trackTimeForClip,
+} from '../lib/bestPart';
 import { confirmClearQueue } from '../lib/confirm';
 import { artistNames, cn } from '../lib/format';
 import { useArtwork } from '../hooks/useArtwork';
@@ -47,6 +50,7 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
   const isBuffering = usePlayerStore((s) => s.isBuffering);
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
+  const playRange = usePlayerStore((s) => s.playRange);
   const error = usePlayerStore((s) => s.error);
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
@@ -81,7 +85,19 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const max = track.duration > 0 ? track.duration : duration || 0;
+  const fullDuration = track.duration > 0 ? track.duration : duration || 0;
+  const activeRange = activePlayRange(playRange, track.id);
+  const rangeBounds = activeRange ? playRangeBounds(activeRange, fullDuration) : null;
+  const max = rangeBounds ? rangeBounds.duration : fullDuration;
+  const shownProgress = rangeBounds ? clipProgressForTrack(progress, activeRange, fullDuration) : progress;
+  const seekFromTimeline = (t: number) => {
+    const player = usePlayerStore.getState();
+    if (activeRange) {
+      player.seek(trackTimeForClip(t, activeRange, fullDuration), { keepRange: true, exact: true });
+    } else {
+      player.seek(t);
+    }
+  };
   const busy = isLoading || isBuffering;
   const [pr, pg, pb] = palette.base;
   const [dr, dg, db] = palette.dark;
@@ -186,9 +202,17 @@ function DesktopPanel({ track, onClose }: { track: Track; onClose: () => void })
 
             <ProgressBlock
               className="mt-7"
-              progress={progress}
+              progress={shownProgress}
               duration={max}
-              onSeek={(t) => st.seek(t)}
+              onSeek={seekFromTimeline}
+              badge={
+                activeRange ? (
+                  <BestPartBadge
+                    range={rangeBounds ? { trackId: track.id, start: rangeBounds.start, end: rangeBounds.end } : activeRange}
+                    onClick={() => usePlayerStore.getState().exitBestPart()}
+                  />
+                ) : undefined
+              }
             />
             <Transport
               className="mt-5"

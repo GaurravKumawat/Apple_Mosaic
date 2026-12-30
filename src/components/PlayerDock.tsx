@@ -2,6 +2,7 @@ import { ListMusic, Loader2, Pause, Play, Quote, Repeat, Repeat1, Shuffle, SkipB
 import { Artwork } from './Artwork';
 import { AppleGlyph } from './Logo';
 import { artworkQueryForTrack } from '../lib/artwork';
+import { activePlayRange, clipProgressForTrack, playRangeBounds } from '../lib/bestPart';
 import { artistNames, cn } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
 import { updateMediaArtwork, useCurrentTrack, usePlayerStore } from '../store/player';
@@ -16,6 +17,7 @@ export function PlayerDock() {
   const isBuffering = usePlayerStore((s) => s.isBuffering);
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
+  const playRange = usePlayerStore((s) => s.playRange);
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const shuffle = usePlayerStore((s) => s.shuffle);
@@ -26,8 +28,12 @@ export function PlayerDock() {
   const downloaded = useDownloadsStore((s) => (track ? s.items.some((i) => i.id === track.id) : false));
 
   const st = usePlayerStore.getState();
-  const max = track && track.duration > 0 ? track.duration : duration || 1;
-  const pct = Math.max(0, Math.min(100, (progress / max) * 100));
+  const fullDuration = track ? (track.duration > 0 ? track.duration : duration || 0) : duration || 0;
+  const activeRange = activePlayRange(playRange, track?.id);
+  const rangeBounds = activeRange ? playRangeBounds(activeRange, fullDuration) : null;
+  const max = rangeBounds ? rangeBounds.duration : fullDuration || 1;
+  const shownProgress = rangeBounds ? clipProgressForTrack(progress, activeRange, fullDuration) : progress;
+  const pct = Math.max(0, Math.min(100, (shownProgress / max) * 100));
   const busy = isLoading || isBuffering;
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
   const volPct = Math.round((muted ? 0 : volume) * 100);

@@ -8,6 +8,7 @@ import type { Track } from '../types';
 import { Artwork } from './Artwork';
 import { SeekBar } from './SeekBar';
 import { artworkQueryForTrack } from '../lib/artwork';
+import type { BestPartPlayRange } from '../lib/bestPart';
 import { artistNames, cn, formatTime } from '../lib/format';
 import { openTrackMenu } from '../lib/menus';
 import { confirmClearQueue } from '../lib/confirm';
@@ -258,11 +259,14 @@ export function ProgressBlock({
   progress,
   duration,
   onSeek,
+  badge,
   className,
 }: {
   progress: number;
   duration: number;
   onSeek: (t: number) => void;
+  /** Small status tag rendered under the scrubber, between the time labels. */
+  badge?: ReactNode;
   className?: string;
 }) {
   const max = duration > 0 ? duration : 1;
@@ -272,10 +276,45 @@ export function ProgressBlock({
       <SeekBar value={progress} max={max} onSeek={onSeek} size="md" className="py-1.5" />
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-[12.5px] tabular-nums text-white/55">
         <span>{formatTime(progress)}</span>
-        <span />
+        <span className="flex justify-center">{badge}</span>
         <span className="text-right">-{formatTime(remaining)}</span>
       </div>
     </div>
+  );
+}
+
+/**
+ * Apple Music–style metadata tag shown under the scrubber while the trimmed
+ * Best Part is playing. Tapping it turns the trim off and resumes the full song.
+ */
+export function BestPartBadge({
+  range,
+  onClick,
+  className,
+}: {
+  range?: BestPartPlayRange | null;
+  onClick: () => void;
+  className?: string;
+}) {
+  const hint = range
+    ? `Best Part ${formatTime(range.start)}–${formatTime(range.end)}. Tap to turn off Best Part and play the full song.`
+    : 'Best Part. Tap to turn off Best Part and play the full song.';
+  return (
+    <button
+      type="button"
+      aria-label="Turn off Best Part and play the full song"
+      title={hint}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={cn(
+        'inline-flex max-w-full animate-fade-in items-center rounded-[4px] border border-white/20 bg-white/[0.08] px-1.5 py-[2px] text-[10px] font-semibold uppercase leading-[1.35] tracking-[0.08em] text-white/55 backdrop-blur-md transition-all duration-200 hover:border-white/30 hover:bg-white/[0.14] hover:text-white/85 active:scale-95',
+        className,
+      )}
+    >
+      Best Part
+    </button>
   );
 }
 

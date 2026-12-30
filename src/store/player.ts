@@ -3,6 +3,11 @@ import type { PlayContext, StreamCandidate, Track } from '../types';
 import { api, prefetchStream, resolveStream } from '../lib/api';
 import { imgUrl } from '../lib/img';
 import { shuffleArray } from '../lib/format';
+import {
+  activePlayRange,
+  playRangeBounds,
+  type BestPartPlayRange,
+} from '../lib/bestPart';
 import { useLibraryStore } from './library';
 import { getOfflineBlobUrl } from './downloads';
 import { useOfflineStore } from './offline';
@@ -86,7 +91,7 @@ interface PlayerState extends PersistedPlayer {
    * current track starts at `start` and finishes (advances/stops) at `end`.
    * Not persisted; cleared on track change or manual seek.
    */
-  playRange: { trackId: string; start: number; end: number } | null;
+  playRange: BestPartPlayRange | null;
 
   playQueue: (tracks: Track[], startIndex?: number, context?: PlayContext) => void;
   playShuffled: (tracks: Track[], context?: PlayContext) => void;
@@ -94,13 +99,15 @@ interface PlayerState extends PersistedPlayer {
   /** Play only the given section of a track (from "Play the Best Part"). */
   playBestPart: (track: Track, opts: { start: number; end: number; from?: number; context?: PlayContext }) => void;
   /** Update (or clear) the active Best Part boundary while previewing. */
-  setPlayRange: (range: { trackId: string; start: number; end: number } | null) => void;
+  setPlayRange: (range: BestPartPlayRange | null) => void;
+  /** Turn off Best Part and keep playing the original song from the same spot. */
+  exitBestPart: () => void;
   toggle: () => void;
   play: () => void;
   pause: () => void;
   next: (auto?: boolean) => void;
   prev: () => void;
-  seek: (seconds: number, opts?: { keepRange?: boolean }) => void;
+  seek: (seconds: number, opts?: { keepRange?: boolean; exact?: boolean }) => void;
   seekBy: (delta: number) => void;
   setVolume: (v: number) => void;
   toggleMute: () => void;
@@ -264,10 +271,16 @@ function syncMediaSessionPosition(position?: number, duration?: number, force = 
   const cur = currentOf(st);
   const metaDur = cur && cur.duration > 0 ? cur.duration : 0;
   const fallbackDur = duration && Number.isFinite(duration) && duration > 0 ? duration : st.duration || 0;
-  const dur = metaDur || fallbackDur;
+  const range = activePlayRange(st.playRange, cur?.id);
+  const bounds = range ? playRangeBounds(range, metaDur) : null;
+  // Best Part playback advertises the trimmed clip timeline to the lock screen,
+  // while the media element itself keeps using original-track seconds.
+  const dur = bounds ? bounds.duration : metaDur || fallbackDur;
   if (!Number.isFinite(dur) || dur <= 0) return;
   const rawPos = position != null && Number.isFinite(position) ? position : st.progress || 0;
-  const pos = Math.max(0, Math.min(dur, rawPos));
+  const pos = bounds
+    ? Math.max(0, Math.min(bounds.duration, rawPos - bounds.start))
+    : Math.max(0, Math.min(dur, rawPos));
   try {
     navigator.mediaSession.setPositionState({ duration: dur, playbackRate: 1, position: pos });
   } catch {
@@ -862,6 +875,7 @@ function finishCrossfade() {
     error: null,
     progress: Math.max(0, activeTime),
     duration,
+    playRange: null,
   });
   if (nextTrack) {
     // Set position/duration before the metadata or playback-state change so
@@ -1006,6 +1020,20 @@ function crossfadeDurationMs(nextTrack: Track | null): number {
   if (!nextTrack || !(nextTrack.duration > 0)) return CROSSFADE_MS;
   // Never overlap longer than ~45% of a very short incoming track.
   return Math.max(400, Math.min(CROSSFADE_MS, nextTrack.duration * 1000 * 0.45));
+}
+
+/** Fade length for the outgoing deck, also keeping a short Best Part intact. */
+function outgoingCrossfadeMs(
+  nextTrack: Track | null,
+  range: BestPartPlayRange | null,
+  fullTrackDuration: number,
+): number {
+  const base = crossfadeDurationMs(nextTrack);
+  if (!range) return base;
+  const bounds = playRangeBounds(range, fullTrackDuration);
+  const clipMs = bounds ? bounds.duration * 1000 : 0;
+  if (!(clipMs > 0)) return base;
+  return Math.max(300, Math.min(base, clipMs * 0.45));
 }
 
 function durationForDeck(el: HTMLAudioElement | null, st: PlayerState): number {
@@ -1198,15 +1226,19 @@ async function beginCrossfade(nextIndex: number) {
   crossfadePreparing = null;
 
   const stNow = usePlayerStore.getState();
-  const dur = durationForDeck(outgoing, stNow);
-  const remaining = Math.max(0, dur - (outgoing.currentTime || 0));
+  const fullDur = durationForDeck(outgoing, stNow);
+  const activeRangeNow = activePlayRange(stNow.playRange, currentOf(stNow)?.id);
+  const boundsNow = playRangeBounds(activeRangeNow, fullDur);
+  // Best Part playback blends from its trim end, not from the end of the full song.
+  const outgoingEnd = boundsNow ? boundsNow.end : fullDur;
+  const remaining = Math.max(0, outgoingEnd - (outgoing.currentTime || 0));
   if (remaining <= 0.08) {
     hardStopDeck(incoming);
     resetPreloadState();
     applyVolume();
     return;
   }
-  const targetMs = crossfadeDurationMs(nextTrack);
+  const targetMs = outgoingCrossfadeMs(nextTrack, activeRangeNow, fullDur);
   const fadeMs = Math.max(250, Math.min(targetMs + 350, remaining * 1000));
   resetPreloadState();
   const onIncomingError = () => {
@@ -1631,15 +1663,21 @@ function wireDeck(el: HTMLAudioElement) {
       }
     }
     const time = dur > 0 ? Math.min(el.currentTime, dur) : el.currentTime;
-    const activeRange = s.playRange && s.playRange.trackId === cur.id ? s.playRange : null;
-    if (activeRange && s.isPlaying && !crossfade) {
-      const rangeEnd = dur > 0 ? Math.min(activeRange.end, dur) : activeRange.end;
-      const nearTrackEnd = dur > 0 && rangeEnd >= dur - 0.15;
+    const activeRange = activePlayRange(s.playRange, cur.id);
+    const bounds = activeRange ? playRangeBounds(activeRange, dur) : null;
+    if (bounds && s.isPlaying) {
+      const nearTrackEnd = dur > 0 && bounds.end >= dur - 0.15;
       // "Play the Best Part": finish the track at the section end instead of
       // playing the rest of the song. (When the section ends at the natural
       // track end we let the normal `ended` event advance the queue.)
-      if (el.currentTime >= rangeEnd - 0.05 && !nearTrackEnd) {
-        const stopAt = Math.max(0, rangeEnd);
+      if (el.currentTime >= bounds.end - 0.05 && !nearTrackEnd) {
+        if (crossfade) {
+          // The outgoing Best Part reached its trim while a blend to the next
+          // track was already underway: let the incoming deck take over now.
+          finishCrossfade();
+          return;
+        }
+        const stopAt = Math.max(0, bounds.end);
         usePlayerStore.setState({ progress: stopAt });
         syncMediaSessionPosition(stopAt, dur, true);
         handleEnded(true);
@@ -1656,13 +1694,14 @@ function wireDeck(el: HTMLAudioElement) {
       handleEnded(true);
       return;
     }
-    const remaining = dur - el.currentTime;
+    // Best Part playback treats its trim end as the end of the song for
+    // preloading and crossfading too.
+    const remaining = bounds ? bounds.end - el.currentTime : dur - el.currentTime;
 
     // True overlapping crossfade: pre-warm the next track early, then overlay
-    // and equal-power blend both decks during the final seconds of this track.
-    // (Best Part playback ends cleanly at its trim point instead of blending.)
+    // and equal-power blend both decks during the final seconds of this track
+    // (or of the active Best Part clip).
     if (
-      !activeRange &&
       s.spatialMix &&
       s.isPlaying &&
       remaining > 0.12 &&
@@ -1671,10 +1710,12 @@ function wireDeck(el: HTMLAudioElement) {
       crossfadeFailedForLoad !== loadToken
     ) {
       const ni = resolveNextIndex(s);
-      if (ni != null) {
+      // Repeat-one restarts the same deck via handleEnded; never blend a track
+      // into itself (this also keeps Best Part repeat-one looping the clip).
+      if (ni != null && ni !== s.index) {
         const nxt = s.queue[ni];
         if (nxt) {
-          const xfSec = crossfadeDurationMs(nxt) / 1000;
+          const xfSec = outgoingCrossfadeMs(nxt, activeRange, dur) / 1000;
           if (remaining <= xfSec + CROSSFADE_TRIGGER_LEAD && remaining > 0.22) {
             if (crossfadeAttemptedToken !== loadToken) void beginCrossfade(ni);
           } else if (remaining <= PRELOAD_LEAD_SECONDS && remaining > xfSec + CROSSFADE_TRIGGER_LEAD) {
@@ -1823,7 +1864,18 @@ function registerMediaSessionHandlers() {
   // Do not register seekbackward/seekforward: iOS replaces previous/next with
   // 10-second skip buttons when those handlers exist. seekto keeps scrubbing.
   safe('seekto', (d) => {
-    if (typeof d.seekTime === 'number') usePlayerStore.getState().seek(d.seekTime);
+    if (typeof d.seekTime !== 'number') return;
+    const st = usePlayerStore.getState();
+    const cur = currentOf(st);
+    const range = activePlayRange(st.playRange, cur?.id);
+    if (range) {
+      const fullDur = cur?.duration || st.duration || 0;
+      const bounds = playRangeBounds(range, fullDur);
+      const target = (bounds?.start || 0) + Math.max(0, Math.min(bounds?.duration || 0, d.seekTime));
+      st.seek(target, { keepRange: true, exact: true });
+      return;
+    }
+    st.seek(d.seekTime);
   });
 }
 registerMediaSessionHandlers();
@@ -1900,6 +1952,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // Keep the current queue/context: just restart this song at its Best Part
       // and stop (advance) at the section's end.
       resetMix();
+      crossfadeFailedForLoad = -1;
+      crossfadeAttemptedToken = -1;
+      plannedNext = null;
       // Re-arm end handling: a previous Best Part preview may have already
       // consumed the end for this load, which would otherwise let playback run
       // straight past the section on replay.
@@ -1912,7 +1967,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         void loadAndPlay(startAt);
         return;
       }
-      get().seek(startAt, { keepRange: true });
+      // Use an exact seek for trim entry: fastSeek can land on a distant
+      // keyframe and make the clip start (or sound) like the full song.
+      get().seek(startAt, { keepRange: true, exact: true });
       get().play();
       return;
     }
@@ -1932,6 +1989,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setPlayRange: (range) => {
     const st = get();
     if (!range) {
+      crossfadeFailedForLoad = -1;
+      crossfadeAttemptedToken = -1;
+      plannedNext = null;
+      endHandledForLoad = false;
       if (st.playRange) set({ playRange: null });
       return;
     }
@@ -1944,7 +2005,43 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const from = Math.max(0, dur > 0 ? Math.min(start, dur) : start);
     const to = dur > 0 ? Math.min(end, dur) : end;
     if (!(to > from + 0.05)) return;
+    // A changed trim end means a previously planned crossfade must be re-evaluated.
+    crossfadeFailedForLoad = -1;
+    crossfadeAttemptedToken = -1;
+    plannedNext = null;
+    endHandledForLoad = false;
     set({ playRange: { trackId: range.trackId, start: from, end: to } });
+  },
+
+  exitBestPart: () => {
+    const st = get();
+    const cur = currentOf(st);
+    const range = activePlayRange(st.playRange, cur?.id);
+    if (!cur || !range) return;
+    // If a fade to the next song already started near the clip's end, cancel
+    // it and keep the current deck playing; the original song simply continues
+    // from the same position.
+    cancelCrossfade();
+    invalidatePreload();
+    cancelFade();
+    fadingOut = false;
+    pendingFadeIn = false;
+    mixGain = 1;
+    crossfadeFailedForLoad = -1;
+    crossfadeAttemptedToken = -1;
+    plannedNext = null;
+    endHandledForLoad = false;
+    const fullDur = cur.duration > 0 ? cur.duration : st.duration || 0;
+    const hasLiveAudio = !!audio && !!audio.getAttribute('src') && Number.isFinite(audio.currentTime);
+    const rawTime = hasLiveAudio ? audio!.currentTime : st.progress || 0;
+    const position = fullDur > 0 ? Math.max(0, Math.min(fullDur, rawTime)) : Math.max(0, rawTime);
+    set({ playRange: null, progress: position });
+    applyVolume();
+    syncMediaSessionPosition(position, fullDur, true);
+    schedulePersist();
+    // If the clip ended exactly at the natural end of the song while a blend
+    // was underway, the original song is already over: advance normally.
+    if (audio?.ended) handleEnded(false);
   },
 
   play: () => {
@@ -2090,10 +2187,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const st = get();
     if (!st.queue.length) return;
     const cur = currentOf(st);
-    const activeRange = st.playRange && cur && st.playRange.trackId === cur.id ? st.playRange : null;
+    const activeRange = activePlayRange(st.playRange, cur?.id);
     if (activeRange) {
       // Previous inside a Best Part always returns to the section's start.
-      st.seek(activeRange.start, { keepRange: true });
+      st.seek(activeRange.start, { keepRange: true, exact: true });
       return;
     }
     if (st.progress > 3 || st.queue.length === 1) {
@@ -2110,6 +2207,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   seek: (seconds, opts) => {
     const st = get();
     const keepRange = opts?.keepRange === true;
+    // Trim previews and clip-timeline scrubs need frame-exact targets; regular
+    // scrubbing stays fast.
+    const exact = opts?.exact === true || keepRange;
     const dur = currentOf(st)?.duration || st.duration || 0;
     const t = Math.max(0, Math.min(dur || seconds, seconds));
     // Manual seeks cancel an in-progress crossfade/fade and restore full volume.
@@ -2117,6 +2217,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     cancelFade();
     fadingOut = false;
     mixGain = 1;
+    crossfadeFailedForLoad = -1;
+    crossfadeAttemptedToken = -1;
+    plannedNext = null;
     // Scrubbing back (or replaying a trimmed section) must be able to trigger
     // the end handler again.
     endHandledForLoad = false;
@@ -2124,7 +2227,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       pendingSeek = { target: t, token: loadToken, at: performance.now() };
       try {
         const fastAudio = audio as HTMLAudioElement & { fastSeek?: (time: number) => void };
-        if (typeof fastAudio.fastSeek === 'function') fastAudio.fastSeek(t);
+        if (!exact && typeof fastAudio.fastSeek === 'function') fastAudio.fastSeek(t);
         else audio.currentTime = t;
       } catch {
         pendingSeek = null;

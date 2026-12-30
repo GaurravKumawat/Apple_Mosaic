@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Loader2, Pause, Play, SkipForward } from 'lucide-react';
 import { Artwork } from './Artwork';
 import { artworkQueryForTrack } from '../lib/artwork';
+import { activePlayRange, clipProgressForTrack, playRangeBounds } from '../lib/bestPart';
 import { artistNames, cn } from '../lib/format';
 import { updateMediaArtwork, useCurrentTrack, usePlayerStore } from '../store/player';
 import { useUIStore } from '../store/ui';
@@ -29,6 +30,7 @@ export function MiniPlayer() {
   const isBuffering = usePlayerStore((s) => s.isBuffering);
   const progress = usePlayerStore((s) => s.progress);
   const duration = usePlayerStore((s) => s.duration);
+  const playRange = usePlayerStore((s) => s.playRange);
   const fullscreen = useUIStore((s) => s.fullscreen);
   const setFullscreen = useUIStore((s) => s.setFullscreen);
   const trayTrack = useUIStore((s) => s.trayTrack);
@@ -40,8 +42,12 @@ export function MiniPlayer() {
   if (!track) return null;
 
   const st = usePlayerStore.getState();
-  const max = track.duration > 0 ? track.duration : duration || 1;
-  const pct = Math.max(0, Math.min(100, (progress / max) * 100));
+  const fullDuration = track.duration > 0 ? track.duration : duration || 0;
+  const activeRange = activePlayRange(playRange, track.id);
+  const rangeBounds = activeRange ? playRangeBounds(activeRange, fullDuration) : null;
+  const max = rangeBounds ? rangeBounds.duration : fullDuration || 1;
+  const shownProgress = rangeBounds ? clipProgressForTrack(progress, activeRange, fullDuration) : progress;
+  const pct = Math.max(0, Math.min(100, (shownProgress / max) * 100));
   const busy = isLoading || isBuffering;
 
   const open = () => {
