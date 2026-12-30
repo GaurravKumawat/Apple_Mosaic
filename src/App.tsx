@@ -17,6 +17,8 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { BestPartModal } from './components/BestPartModal';
 import { BestPartDownloadDialog } from './components/BestPartDownloadDialog';
 import { DesktopNowPlaying } from './components/DesktopNowPlaying';
+import { HandoffPrompt } from './components/HandoffPrompt';
+import { RewrappedModal } from './components/RewrappedModal';
 import { Home } from './pages/Home';
 import { New } from './pages/New';
 import { Playlists } from './pages/Playlists';
@@ -39,6 +41,8 @@ import { useDownloadsStore } from './store/downloads';
 import { useOfflineStore } from './store/offline';
 import { useAuthStore } from './store/auth';
 import { initLibrarySync } from './lib/librarySync';
+import { initPlaybackSync } from './lib/playbackSync';
+import { initStatsTracker } from './lib/statsTracker';
 import { installImageCache } from './lib/imageCache';
 
 function NavigationBridge() {
@@ -66,11 +70,11 @@ function Shortcuts() {
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       const ui = useUIStore.getState();
-      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.nowPlayingOpen || ui.authOpen || !!ui.confirmDialog || !!ui.bestPartTrack || !!ui.downloadPrompt;
+      const modalOpen = !!ui.menu || !!ui.addToPlaylistTrack || ui.createPlaylistOpen || !!ui.trayTrack || ui.settingsOpen || ui.rewrappedOpen || ui.nowPlayingOpen || ui.authOpen || !!ui.confirmDialog || !!ui.bestPartTrack || !!ui.downloadPrompt;
 
       if (e.key === 'Escape') {
         // Overlays (menus, tray, settings, dialogs) close themselves first.
-        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen || ui.authOpen || ui.confirmDialog || ui.bestPartTrack || ui.downloadPrompt) return;
+        if (ui.menu || ui.trayTrack || ui.addToPlaylistTrack || ui.createPlaylistOpen || ui.settingsOpen || ui.rewrappedOpen || ui.authOpen || ui.confirmDialog || ui.bestPartTrack || ui.downloadPrompt) return;
         if (ui.nowPlayingOpen) {
           ui.setNowPlayingOpen(false);
           return;
@@ -125,6 +129,8 @@ export default function App() {
     useOfflineStore.getState().init();
     void useAuthStore.getState().hydrate();
     initLibrarySync();
+    initPlaybackSync();
+    initStatsTracker();
   }, []);
 
   // Persistently cache every artwork image as it loads.
@@ -178,8 +184,10 @@ export default function App() {
       <CreatePlaylistModal />
       <AuthModal />
       <SettingsModal />
+      <RewrappedModal />
       <BestPartModal />
       <BestPartDownloadDialog />
+      <HandoffPrompt />
       <ConfirmDialog />
 
       <NavigationBridge />

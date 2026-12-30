@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
-  Check, CheckCircle2, Download, HardDrive, Image as ImageIcon, Info, Loader2, Music2, Palette,
-  RefreshCw, ShieldCheck, Sparkles, Trash2, WifiOff, X, type LucideIcon,
+  Check, CheckCircle2, Download, FileText, HardDrive, Image as ImageIcon, Info, ListMusic, Loader2, Music2, Palette,
+  RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Upload, WifiOff, X, type LucideIcon,
 } from 'lucide-react';
 import {
   ACCENTS, THEMES, useSettingsStore, type AccentId, type CleanMode, type ThemeId,
@@ -11,18 +11,25 @@ import {
 import { useOfflineStore } from '../store/offline';
 import { useDownloadsStore } from '../store/downloads';
 import { useUIStore } from '../store/ui';
+import { useLibraryStore } from '../store/library';
+import { useBestPartStore } from '../store/bestPart';
+import {
+  buildBestPartsCsv, buildLikedSongsCsv, buildPlaylistsCsv, downloadCsv, importSiteCsv,
+} from '../lib/csvExport';
 import {
   IMAGE_CACHE_EVENT, clearImageCache, getImageCacheStats, type ImageCacheStats,
 } from '../lib/imageCache';
 import { cn, formatBytes, pluralize } from '../lib/format';
 import { confirmClearArtworkCache, confirmClearSiteCache, confirmResetSettings } from '../lib/confirm';
 
-type TabId = 'appearance' | 'content' | 'offline' | 'about';
+type TabId = 'appearance' | 'playback' | 'content' | 'offline' | 'data' | 'about';
 
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'playback', label: 'Playback', icon: SlidersHorizontal },
   { id: 'content', label: 'Content', icon: Sparkles },
   { id: 'offline', label: 'Offline & Storage', icon: HardDrive },
+  { id: 'data', label: 'Data', icon: FileText },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -181,6 +188,214 @@ function AppearanceTab() {
         </div>
       </SectionCard>
     </div>
+  );
+}
+
+const CROSSFADE_PRESETS = [
+  { label: 'Off', value: 0 },
+  { label: 'Quick · 3s', value: 3 },
+  { label: 'Smart · 6s', value: 6 },
+  { label: 'Long · 10s', value: 10 },
+];
+
+function PlaybackTab() {
+  const crossfadeSeconds = useSettingsStore((s) => s.crossfadeSeconds);
+  const setCrossfadeSeconds = useSettingsStore((s) => s.setCrossfadeSeconds);
+  const pct = Math.round((crossfadeSeconds / 12) * 100);
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      <div>
+        <h2 className="text-[18px] font-bold tracking-[-0.015em] text-white sm:text-[20px]">Playback</h2>
+        <p className="mt-0.5 text-[12.5px] text-secondary sm:text-[13px]">Tune how songs blend into each other with Spatial Automix.</p>
+      </div>
+
+      <SectionCard title="Crossfade Studio">
+        <div className="mt-2 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-medium text-white sm:text-[14px]">Crossfade length</p>
+            <p className="mt-0.5 text-[12px] leading-relaxed text-secondary sm:text-[12.5px]">
+              How long the outgoing song overlaps and fades into the next one. Best Part clips automatically use a shorter blend so the trim stays clear.
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full bg-white/[0.09] px-2.5 py-1 text-[12px] font-semibold tabular-nums text-white">
+            {crossfadeSeconds <= 0 ? 'Off' : `${crossfadeSeconds}s`}
+          </span>
+        </div>
+
+        <div className="mt-4">
+          <input
+            type="range"
+            min={0}
+            max={12}
+            step={0.5}
+            value={crossfadeSeconds}
+            aria-label="Crossfade length"
+            onChange={(e) => setCrossfadeSeconds(Number(e.target.value))}
+            className="range-apple always w-full"
+            style={{ ['--pct' as any]: `${pct}%` }}
+          />
+          <div className="mt-1 flex justify-between text-[10.5px] tabular-nums text-white/35">
+            <span>Off</span><span>3s</span><span>6s</span><span>9s</span><span>12s</span>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          {CROSSFADE_PRESETS.map((preset) => {
+            const active = Math.abs(crossfadeSeconds - preset.value) < 0.01;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCrossfadeSeconds(preset.value)}
+                className={cn(
+                  'h-8 rounded-full px-3.5 text-[12.5px] font-medium transition-colors active:scale-[0.98]',
+                  active ? 'bg-white text-black' : 'bg-white/[0.07] text-white/70 hover:bg-white/[0.12] hover:text-white',
+                )}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 flex items-start gap-2 rounded-[10px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-[12px] leading-relaxed text-white/55">
+          <ShieldCheck className="mt-[1px] h-[14px] w-[14px] shrink-0 text-emerald-300/90" />
+          <span>
+            {crossfadeSeconds <= 0
+              ? 'Overlap crossfades are off. Songs still change normally at the end (or Best Part trim end).'
+              : 'The Spatial Automix pill in Now Playing / Queue stays the on/off switch for the blend. Set it to Off for hard cuts.'}
+          </span>
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+function DataTab() {
+  const likedCount = useLibraryStore((s) => s.likedSongs.length);
+  const playlistCount = useLibraryStore((s) => s.playlists.length);
+  const bestPartCount = useBestPartStore((s) => Object.keys(s.parts).length);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  const onImportFile = async (file: File | undefined) => {
+    if (!file || busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const text = await file.text();
+      const result = importSiteCsv(text);
+      setStatus({ ok: true, text: result.message });
+    } catch (err) {
+      setStatus({ ok: false, text: err instanceof Error ? err.message : 'Couldn’t import this CSV file.' });
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      <div>
+        <h2 className="text-[18px] font-bold tracking-[-0.015em] text-white sm:text-[20px]">Data &amp; Backup</h2>
+        <p className="mt-0.5 text-[12.5px] text-secondary sm:text-[13px]">
+          Export your Apple Mosaic data as CSV backups, or restore CSV files created by this site.
+        </p>
+      </div>
+
+      <SectionCard title="Export CSV">
+        <div className="mt-2 space-y-2">
+          <ExportRow
+            icon={<Music2 className="h-[17px] w-[17px]" />}
+            title="Liked Songs CSV"
+            detail={`${pluralize(likedCount, 'liked song')} · full metadata + covers`}
+            onClick={() => downloadCsv(`apple-mosaic-liked-songs-${stamp}.csv`, buildLikedSongsCsv())}
+          />
+          <ExportRow
+            icon={<ListMusic className="h-[17px] w-[17px]" />}
+            title="Playlists CSV"
+            detail={`${pluralize(playlistCount, 'playlist')} · names, descriptions and tracks`}
+            onClick={() => downloadCsv(`apple-mosaic-playlists-${stamp}.csv`, buildPlaylistsCsv())}
+          />
+          <ExportRow
+            icon={<Sparkles className="h-[17px] w-[17px]" />}
+            title="Best Parts CSV"
+            detail={`${pluralize(bestPartCount, 'saved Best Part')} · start, end and track info`}
+            onClick={() => downloadCsv(`apple-mosaic-best-parts-${stamp}.csv`, buildBestPartsCsv())}
+          />
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Import CSV">
+        <p className="mt-1 text-[12.5px] leading-relaxed text-secondary">
+          Only CSV files generated by Apple Mosaic’s Export CSV buttons are accepted. Files from other apps, spreadsheets or hand-edited headers are rejected without changing your library.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={busy}
+            className="btn-primary h-9 px-4 text-[13px] disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="h-[14px] w-[14px] animate-spin" /> : <Upload className="h-[14px] w-[14px]" />}
+            {busy ? 'Importing…' : 'Import Apple Mosaic CSV'}
+          </button>
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".csv,text/csv"
+            aria-label="Import Apple Mosaic CSV"
+            className="hidden"
+            onChange={(e) => void onImportFile(e.target.files?.[0])}
+          />
+          <span className="text-[11.5px] text-white/35">Imports merge with your existing data.</span>
+        </div>
+        {status && (
+          <div
+            role={status.ok ? 'status' : 'alert'}
+            className={cn(
+              'mt-3 rounded-[10px] border px-3 py-2.5 text-[12.5px] leading-relaxed',
+              status.ok
+                ? 'border-emerald-400/20 bg-emerald-400/[0.08] text-emerald-200'
+                : 'border-red-400/20 bg-red-500/10 text-red-200',
+            )}
+          >
+            {status.text}
+          </div>
+        )}
+      </SectionCard>
+    </div>
+  );
+}
+
+function ExportRow({
+  icon,
+  title,
+  detail,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  detail: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-[11px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07] active:scale-[0.995]"
+    >
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-white/[0.08] text-white/80">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13.5px] font-semibold text-white">{title}</span>
+        <span className="mt-0.5 block truncate text-[11.5px] text-white/45">{detail}</span>
+      </span>
+      <Download className="h-[16px] w-[16px] shrink-0 text-white/55" />
+    </button>
   );
 }
 
@@ -676,8 +891,10 @@ export function SettingsModal() {
 
           <div className="scroll-area min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(var(--safe-bottom)+16px)] pt-3.5 sm:p-6">
             {tab === 'appearance' && <AppearanceTab />}
+            {tab === 'playback' && <PlaybackTab />}
             {tab === 'content' && <ContentTab />}
             {tab === 'offline' && <OfflineTab />}
+            {tab === 'data' && <DataTab />}
             {tab === 'about' && <AboutTab />}
           </div>
         </div>

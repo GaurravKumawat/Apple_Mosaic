@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { PlayContext, StreamCandidate, Track } from '../types';
+import type { PlayContext, PlaybackHandoff, StreamCandidate, Track } from '../types';
 import { api, prefetchStream, resolveStream } from '../lib/api';
 import { imgUrl } from '../lib/img';
 import { shuffleArray } from '../lib/format';
@@ -11,6 +11,10 @@ import {
 import { useLibraryStore } from './library';
 import { getOfflineBlobUrl } from './downloads';
 import { useOfflineStore } from './offline';
+import { useSettingsStore } from './settings';
+import { isPrivateListening } from './privacy';
+import { getAutoBestPart, useBestPartStore } from './bestPart';
+import { toast } from './ui';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -102,6 +106,8 @@ interface PlayerState extends PersistedPlayer {
   setPlayRange: (range: BestPartPlayRange | null) => void;
   /** Turn off Best Part and keep playing the original song from the same spot. */
   exitBestPart: () => void;
+  /** Continue playback from another signed-in device (queue/position/Best Part). */
+  applyHandoff: (snapshot: PlaybackHandoff) => void;
   toggle: () => void;
   play: () => void;
   pause: () => void;
@@ -202,12 +208,20 @@ let currentMediaArt = '';
 // track at the right time.
 let mediaDurationInflated = false;
 let endHandledForLoad = false;
+/** Set when the listener explicitly exits a Best Part or seeks the full song. */
+let suppressAutoBestPartForTrackId: string | null = null;
 let lastDurationWatchTime = 0;
 let lastDurationWatchAdvanceAt = 0;
 
 // Crossfade / Automix state
 const CROSSFADE_MS = 6_000;
 const PRELOAD_LEAD_SECONDS = 14;
+
+function configuredCrossfadeMs(): number {
+  const seconds = Number(useSettingsStore.getState().crossfadeSeconds);
+  if (!Number.isFinite(seconds)) return CROSSFADE_MS;
+  return Math.max(0, Math.min(12, seconds)) * 1000;
+}
 const CROSSFADE_TRIGGER_LEAD = 0.45;
 let mixGain = 1;
 let fadingOut = false;
@@ -400,6 +414,8 @@ async function resolveMissingTrackDuration(trackId: string, streamCandidates: St
 }
 
 function persistNow() {
+  // Private Listening leaves no playback trace in browser storage.
+  if (isPrivateListening()) return;
   const s = usePlayerStore.getState();
   try {
     const data: PersistedPlayer = {
@@ -422,6 +438,7 @@ function persistNow() {
 }
 
 function schedulePersist() {
+  if (isPrivateListening()) return;
   const now = Date.now();
   if (now - lastPersist < 900) {
     if (!persistTimer) {
@@ -868,6 +885,7 @@ function finishCrossfade() {
         ? incoming.duration
         : 0
     : 0;
+  suppressAutoBestPartForTrackId = null;
   usePlayerStore.setState({
     index: xf.nextIndex,
     isPlaying: true,
@@ -961,10 +979,31 @@ function stabilizePlaybackForQueueChange() {
   invalidatePreload();
 }
 
+function autoRangeForTrack(track: Track | null): BestPartPlayRange | null {
+  if (!track || !track.id) return null;
+  const auto = getAutoBestPart(track.id);
+  return auto ? { trackId: track.id, start: auto.start, end: auto.end } : null;
+}
+
+/**
+ * Apply an auto Best Part when playback (re)starts fresh for the current song.
+ * Returns the clip start offset, or null when normal full-song start applies.
+ */
+function maybeAutoStartCurrent(): number | null {
+  const st = usePlayerStore.getState();
+  const cur = currentOf(st);
+  if (!cur || st.playRange) return null;
+  if (suppressAutoBestPartForTrackId === cur.id) return null;
+  const range = autoRangeForTrack(cur);
+  if (!range) return null;
+  usePlayerStore.setState({ playRange: range });
+  return range.start;
+}
+
 function afterTrackStarted() {
   const now = usePlayerStore.getState();
   const cur = currentOf(now);
-  if (cur) useLibraryStore.getState().addRecent(cur);
+  if (cur && !isPrivateListening()) useLibraryStore.getState().addRecent(cur);
   // A Best Part is a bounded clip: don't pull in endless autoplay tracks while
   // it is playing (a standalone Best Part should simply stop at its end).
   const rangeActive = !!(now.playRange && cur && now.playRange.trackId === cur.id);
@@ -1019,9 +1058,11 @@ function resolveNextIndex(st: PlayerState): number | null {
 }
 
 function crossfadeDurationMs(nextTrack: Track | null): number {
-  if (!nextTrack || !(nextTrack.duration > 0)) return CROSSFADE_MS;
+  const configured = configuredCrossfadeMs();
+  if (!(configured > 0)) return 0;
+  if (!nextTrack || !(nextTrack.duration > 0)) return configured;
   // Never overlap longer than ~45% of a very short incoming track.
-  return Math.max(400, Math.min(CROSSFADE_MS, nextTrack.duration * 1000 * 0.45));
+  return Math.max(400, Math.min(configured, nextTrack.duration * 1000 * 0.45));
 }
 
 /** Fade length for the outgoing deck, also keeping a short Best Part intact. */
@@ -1032,6 +1073,7 @@ function outgoingCrossfadeMs(
   selfBlend = false,
 ): number {
   const base = crossfadeDurationMs(nextTrack);
+  if (!(base > 0)) return 0;
   if (!range) return base;
   const bounds = playRangeBounds(range, fullTrackDuration);
   const clipMs = bounds ? bounds.duration * 1000 : 0;
@@ -1191,6 +1233,12 @@ async function beginCrossfade(nextIndex: number) {
   // the incoming deck must start at the clip's original-track start offset.
   const selfBlendRange =
     nextIndex === st0.index ? activePlayRange(st0.playRange, currentOf(st0)?.id) : null;
+  // A next song with an auto Best Part enters at its clip start so the blend
+  // lands inside the Best Part (and keeps the trim range when it takes over).
+  const nextClipRange = nextIndex === st0.index ? selfBlendRange : autoRangeForTrack(nextTrack);
+  const incomingStartAt = nextClipRange
+    ? playRangeBounds(nextClipRange, nextTrack.duration || 0)?.start || 0
+    : 0;
   const outgoing = audio;
   const incoming = spareAudio;
   // Normal playback stays on native audio; Web Audio is only engaged for the
@@ -1234,11 +1282,6 @@ async function beginCrossfade(nextIndex: number) {
     return;
   }
 
-  const stPre = usePlayerStore.getState();
-  const selfBlendRangePre =
-    nextIndex === stPre.index ? activePlayRange(stPre.playRange, currentOf(stPre)?.id) : null;
-  const incomingRange = selfBlendRangePre || selfBlendRange;
-  const incomingStartAt = incomingRange ? playRangeBounds(incomingRange, nextTrack.duration || 0)?.start || 0 : 0;
   let chosen = -1;
   for (let ci = 0; ci < cands.length; ci++) {
     const c = cands[ci];
@@ -1267,7 +1310,12 @@ async function beginCrossfade(nextIndex: number) {
   const activeRangeNow = activePlayRange(stNow.playRange, currentOf(stNow)?.id);
   const boundsNow = playRangeBounds(activeRangeNow, fullDur);
   const selfBlendNow = nextIndex === stNow.index && !!activeRangeNow;
-  const nextPlayRange = selfBlendNow && activeRangeNow ? activeRangeNow : null;
+  const nextPlayRange =
+    selfBlendNow && activeRangeNow
+      ? activeRangeNow
+      : nextIndex !== stNow.index
+        ? autoRangeForTrack(nextTrack)
+        : null;
   // Best Part playback blends from its trim end, not from the end of the full song.
   const outgoingEnd = boundsNow ? boundsNow.end : fullDur;
   const remaining = Math.max(0, outgoingEnd - (outgoing.currentTime || 0));
@@ -1758,9 +1806,13 @@ function wireDeck(el: HTMLAudioElement) {
         if (nxt) {
           const selfBlend = ni === s.index && !!activeRange;
           const xfSec = outgoingCrossfadeMs(nxt, activeRange, dur, selfBlend) / 1000;
-          if (remaining <= xfSec + CROSSFADE_TRIGGER_LEAD && remaining > 0.22) {
+          if (xfSec > 0 && remaining <= xfSec + CROSSFADE_TRIGGER_LEAD && remaining > 0.22) {
             if (crossfadeAttemptedToken !== loadToken) void beginCrossfade(ni);
-          } else if (remaining <= PRELOAD_LEAD_SECONDS && remaining > xfSec + CROSSFADE_TRIGGER_LEAD) {
+          } else if (
+            xfSec > 0 &&
+            remaining <= PRELOAD_LEAD_SECONDS &&
+            remaining > xfSec + CROSSFADE_TRIGGER_LEAD
+          ) {
             void preloadNextDeck(ni, nxt);
           }
         }
@@ -1951,9 +2003,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       start = 0;
     }
     resetMix();
-    set({ queue, index: start, autoStart: -1, playRange: null, context: context || { type: 'queue', name: 'Queue' }, error: null });
+    suppressAutoBestPartForTrackId = null;
+    const firstAuto = autoRangeForTrack(queue[start]);
+    set({ queue, index: start, autoStart: -1, playRange: firstAuto, context: context || { type: 'queue', name: 'Queue' }, error: null });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(firstAuto ? firstAuto.start : 0);
     ensureAutoplayInternal();
   },
 
@@ -1962,9 +2016,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!list.length) return;
     const queue = shuffleArray(list).map((t) => ({ ...t }));
     resetMix();
-    set({ queue, index: 0, autoStart: -1, shuffle: true, playRange: null, context: context || { type: 'queue', name: 'Queue' }, error: null });
+    suppressAutoBestPartForTrackId = null;
+    const firstAuto = autoRangeForTrack(queue[0]);
+    set({ queue, index: 0, autoStart: -1, shuffle: true, playRange: firstAuto, context: context || { type: 'queue', name: 'Queue' }, error: null });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(firstAuto ? firstAuto.start : 0);
     ensureAutoplayInternal();
   },
 
@@ -1988,6 +2044,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       : from;
     const range = { trackId: track.id, start: from, end: to };
     const context = opts?.context || { type: 'single' as const, name: 'Best Part' };
+    suppressAutoBestPartForTrackId = null;
+    // Count user-initiated Best Part plays for the same saved clip. After 3
+    // plays normal playback of this song automatically starts as the clip.
+    if (!isPrivateListening()) {
+      const saved = useBestPartStore.getState().parts[track.id];
+      if (saved && Math.abs(saved.start - from) < 0.05 && Math.abs(saved.end - to) < 0.05) {
+        const habit = useBestPartStore.getState().recordPlay(track.id, from, to);
+        if (habit.justEnabled) toast('Auto Best Part enabled · starts trimmed next time', 'check');
+      }
+    }
     const st = get();
     const cur = currentOf(st);
     if (cur && cur.id === track.id) {
@@ -2016,6 +2082,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
     resetMix();
+    suppressAutoBestPartForTrackId = null;
     // Keep the listener's existing queue after this Best Part so the clip can
     // still crossfade into a next song. With nothing queued it stays a single
     // bounded clip and stops cleanly at the trim end.
@@ -2081,6 +2148,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const hasLiveAudio = !!audio && !!audio.getAttribute('src') && Number.isFinite(audio.currentTime);
     const rawTime = hasLiveAudio ? audio!.currentTime : st.progress || 0;
     const position = fullDur > 0 ? Math.max(0, Math.min(fullDur, rawTime)) : Math.max(0, rawTime);
+    suppressAutoBestPartForTrackId = cur.id;
     set({ playRange: null, progress: position });
     applyVolume();
     syncMediaSessionPosition(position, fullDur, true);
@@ -2088,6 +2156,44 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // If the clip ended exactly at the natural end of the song while a blend
     // was underway, the original song is already over: advance normally.
     if (audio?.ended) handleEnded(false);
+  },
+
+  applyHandoff: (snapshot) => {
+    if (!snapshot || !Array.isArray(snapshot.queue)) return;
+    const tracks = snapshot.queue.filter((t) => t && t.id).map((t) => ({ ...t }));
+    if (!tracks.length) return;
+    const index = Math.min(Math.max(0, Math.floor(Number(snapshot.index) || 0)), tracks.length - 1);
+    const track = tracks[index];
+    const range =
+      snapshot.playRange && snapshot.playRange.trackId === track.id
+        ? { ...snapshot.playRange }
+        : null;
+    const fullDur = track.duration > 0 ? track.duration : snapshot.duration || 0;
+    let position = Math.max(0, Number(snapshot.progress) || 0);
+    if (range) {
+      const bounds = playRangeBounds(range, fullDur);
+      if (bounds) position = Math.max(bounds.start, Math.min(bounds.end - 0.15, position));
+    } else if (fullDur > 0) {
+      position = Math.min(position, fullDur);
+    }
+    resetMix();
+    suppressAutoBestPartForTrackId = null;
+    const repeat = snapshot.repeat === 'all' || snapshot.repeat === 'one' ? snapshot.repeat : 'off';
+    set({
+      queue: tracks,
+      index,
+      autoStart: Number.isFinite(snapshot.autoStart) ? Math.max(-1, Math.floor(snapshot.autoStart)) : -1,
+      shuffle: !!snapshot.shuffle,
+      repeat,
+      autoplay: snapshot.autoplay !== false,
+      spatialMix: snapshot.spatialMix !== false,
+      context: snapshot.context || { type: 'queue', name: 'Handoff' },
+      playRange: range,
+      progress: position,
+      error: null,
+    });
+    persistNow();
+    void loadAndPlay(position);
   },
 
   play: () => {
@@ -2125,8 +2231,22 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
     if (!audio.getAttribute('src') || st.error) {
+      const autoStart = maybeAutoStartCurrent();
+      if (autoStart != null) {
+        persistNow();
+        void loadAndPlay(autoStart);
+        return;
+      }
       void loadAndPlay(st.progress || 0);
       return;
+    }
+    if (audio.ended || (audio.currentTime <= 0.05 && (st.progress || 0) <= 0.05)) {
+      const autoStart = maybeAutoStartCurrent();
+      if (autoStart != null) {
+        persistNow();
+        void loadAndPlay(autoStart);
+        return;
+      }
     }
     const p = audio.play();
     if (p && typeof p.catch === 'function') {
@@ -2209,9 +2329,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           void appendRadio(seed).then(() => {
             const now = usePlayerStore.getState();
             if (now.index + 1 < now.queue.length) {
-              usePlayerStore.setState({ index: now.index + 1, playRange: null });
+              const nextAuto = autoRangeForTrack(now.queue[now.index + 1]);
+              suppressAutoBestPartForTrackId = null;
+              usePlayerStore.setState({ index: now.index + 1, playRange: nextAuto });
               persistNow();
-              void loadAndPlay(0);
+              void loadAndPlay(nextAuto ? nextAuto.start : 0);
             } else {
               finishQueueEnd();
             }
@@ -2224,9 +2346,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } else {
       ni = 0;
     }
-    set({ index: ni, playRange: null });
+    const nextAuto = autoRangeForTrack(st.queue[ni]);
+    suppressAutoBestPartForTrackId = null;
+    set({ index: ni, playRange: nextAuto });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(nextAuto ? nextAuto.start : 0);
   },
 
   prev: () => {
@@ -2245,9 +2369,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     resetMix();
     const ni = st.index > 0 ? st.index - 1 : st.repeat === 'all' ? st.queue.length - 1 : 0;
-    set({ index: ni, playRange: null });
+    const prevAuto = autoRangeForTrack(st.queue[ni]);
+    suppressAutoBestPartForTrackId = null;
+    set({ index: ni, playRange: prevAuto });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(prevAuto ? prevAuto.start : 0);
   },
 
   seek: (seconds, opts) => {
@@ -2284,6 +2410,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     applyVolume();
     // A manual scrub takes over from "Play the Best Part" (previews keep it).
+    if (!keepRange) suppressAutoBestPartForTrackId = currentOf(st)?.id || null;
     set(keepRange ? { progress: t } : { progress: t, playRange: null });
     syncMediaSessionPosition(t, dur, true);
     schedulePersist();
@@ -2442,9 +2569,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
     resetMix();
-    set({ index: i, error: null, playRange: null });
+    suppressAutoBestPartForTrackId = null;
+    const targetAuto = autoRangeForTrack(st.queue[i]);
+    set({ index: i, error: null, playRange: targetAuto });
     persistNow();
-    void loadAndPlay(0);
+    void loadAndPlay(targetAuto ? targetAuto.start : 0);
   },
 
   addToQueue: (track) => {
@@ -2508,9 +2637,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (i === st.index) {
       const ni = Math.min(st.index, q.length - 1);
       resetMix();
-      set({ queue: q, index: ni, autoStart, playRange: null });
+      suppressAutoBestPartForTrackId = null;
+      const targetAuto = autoRangeForTrack(q[ni]);
+      set({ queue: q, index: ni, autoStart, playRange: targetAuto });
       persistNow();
-      void loadAndPlay(0);
+      void loadAndPlay(targetAuto ? targetAuto.start : 0);
     } else {
       set({ queue: q, index: i < st.index ? st.index - 1 : st.index, autoStart });
       persistNow();

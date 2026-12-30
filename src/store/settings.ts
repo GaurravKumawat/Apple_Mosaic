@@ -55,6 +55,8 @@ interface Persisted {
   cleanMode: CleanMode;
   /** Remove YouTube music videos from search, feeds, detail pages and autoplay. */
   hideVideos: boolean;
+  /** Crossfade / Spatial Automix overlap length in seconds (0 = no overlap). */
+  crossfadeSeconds: number;
 }
 
 const LS_KEY = 'am-settings-v1';
@@ -68,6 +70,7 @@ const DEFAULTS: Persisted = {
   quality: 'high',
   cleanMode: 'off',
   hideVideos: false,
+  crossfadeSeconds: 6,
 };
 
 function load(): Persisted {
@@ -84,6 +87,10 @@ function load(): Persisted {
       quality: data.quality === 'standard' || data.quality === 'high' || data.quality === 'lossless' ? data.quality : DEFAULTS.quality,
       cleanMode: data.cleanMode === 'light' || data.cleanMode === 'medium' || data.cleanMode === 'heavy' ? data.cleanMode : DEFAULTS.cleanMode,
       hideVideos: typeof data.hideVideos === 'boolean' ? data.hideVideos : DEFAULTS.hideVideos,
+      crossfadeSeconds:
+        typeof data.crossfadeSeconds === 'number' && Number.isFinite(data.crossfadeSeconds)
+          ? Math.max(0, Math.min(12, Math.round(data.crossfadeSeconds * 2) / 2))
+          : DEFAULTS.crossfadeSeconds,
     };
   } catch {
     return { ...DEFAULTS };
@@ -114,6 +121,7 @@ interface SettingsState extends Persisted {
   setQuality: (quality: AudioQuality) => void;
   setCleanMode: (mode: CleanMode) => void;
   setHideVideos: (on: boolean) => void;
+  setCrossfadeSeconds: (seconds: number) => void;
   resetSettings: () => void;
 }
 
@@ -127,6 +135,7 @@ function pick(s: Persisted): Persisted {
     quality: s.quality,
     cleanMode: s.cleanMode,
     hideVideos: s.hideVideos,
+    crossfadeSeconds: s.crossfadeSeconds,
   };
 }
 
@@ -155,6 +164,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     setQuality: (quality) => update({ quality }),
     setCleanMode: (cleanMode) => update({ cleanMode }),
     setHideVideos: (hideVideos) => update({ hideVideos }),
+    setCrossfadeSeconds: (seconds) =>
+      update({ crossfadeSeconds: Math.max(0, Math.min(12, Math.round((Number(seconds) || 0) * 2) / 2)) }),
     resetSettings: () => update({ ...DEFAULTS }),
   };
 });

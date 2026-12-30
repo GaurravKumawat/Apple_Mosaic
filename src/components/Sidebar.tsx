@@ -1,11 +1,12 @@
 import { NavLink, Link } from 'react-router-dom';
 import {
-  Home, LayoutGrid, Library, ListMusic, Settings, User, WifiOff, type LucideIcon,
+  EyeOff, Home, LayoutGrid, Library, ListMusic, Settings, User, WifiOff, type LucideIcon,
 } from 'lucide-react';
 import { BrandMark, MusicNote } from './Logo';
 import { SearchBox } from './SearchBox';
 import { useOfflineStore } from '../store/offline';
 import { useAuthStore } from '../store/auth';
+import { usePrivacyStore } from '../store/privacy';
 import { useUIStore } from '../store/ui';
 import { accountDisplayName, accountInitial } from '../lib/user';
 import { cn, hashHue } from '../lib/format';
@@ -59,6 +60,7 @@ export function Sidebar() {
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
   const openAuth = useUIStore((s) => s.openAuth);
   const user = useAuthStore((s) => s.user);
+  const privateListening = usePrivacyStore((s) => s.privateListening);
 
   return (
     <aside className="theme-panel fixed inset-y-0 left-0 z-50 hidden w-[252px] flex-col border-r border-white/[0.09] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)] backdrop-blur-2xl backdrop-saturate-150 lg:flex">
@@ -88,6 +90,12 @@ export function Sidebar() {
       <div className="min-h-0 flex-1" />
 
       <div className="shrink-0 space-y-2 px-3 pb-4 pt-2">
+        {privateListening && (
+          <div className="flex w-full items-center gap-2 px-2 py-1.5 text-[12.5px] text-accent-soft">
+            <EyeOff className="h-[15px] w-[15px]" />
+            Private Listening on
+          </div>
+        )}
         {!online && (
           <div className="flex w-full items-center gap-2 px-2 py-1.5 text-[12.5px] text-amber-200/90">
             <WifiOff className="h-[15px] w-[15px]" />

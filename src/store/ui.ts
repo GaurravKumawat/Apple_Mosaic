@@ -112,6 +112,10 @@ interface UIState {
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
 
+  /** Local-only Mosaic Rewrapped listening stats sheet. */
+  rewrappedOpen: boolean;
+  setRewrappedOpen: (open: boolean) => void;
+
   /** Account sheet (sign in / create account / profile). */
   authOpen: boolean;
   authMode: 'signin' | 'signup';
@@ -208,11 +212,14 @@ export const useUIStore = create<UIState>((set, get) => ({
   setCreatePlaylistOpen: (open) => set({ createPlaylistOpen: open }),
 
   settingsOpen: false,
-  setSettingsOpen: (open) => set({ settingsOpen: open, ...(open ? { authOpen: false } : {}) }),
+  setSettingsOpen: (open) => set({ settingsOpen: open, ...(open ? { authOpen: false, rewrappedOpen: false } : {}) }),
+
+  rewrappedOpen: false,
+  setRewrappedOpen: (open) => set({ rewrappedOpen: open, ...(open ? { authOpen: false, settingsOpen: false } : {}) }),
 
   authOpen: false,
   authMode: 'signin',
-  openAuth: (mode = 'signin') => set({ authOpen: true, authMode: mode, settingsOpen: false }),
+  openAuth: (mode = 'signin') => set({ authOpen: true, authMode: mode, settingsOpen: false, rewrappedOpen: false }),
   closeAuth: () => set({ authOpen: false }),
 
   hydrated: false,

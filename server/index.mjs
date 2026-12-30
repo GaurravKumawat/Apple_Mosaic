@@ -13,6 +13,7 @@ import { getProxiedImage } from './imgproxy.mjs';
 import { streamBulkZip, notePreparedTrack } from './bulk.mjs';
 import { prepareTaggedTrack } from './tagger.mjs';
 import { parseCleanMode, parseHideVideos } from './clean.mjs';
+import { translateLines } from './translate.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -157,6 +158,20 @@ app.get('/api/lyrics', wrap(async (req, res) => {
     duration: str(req.query.duration),
     id: str(req.query.id),
   }));
+}));
+
+app.post('/api/translate', express.json({ limit: '256kb' }), wrap(async (req, res) => {
+  const texts = req.body?.texts;
+  const target = str(req.body?.target);
+  const source = str(req.body?.source) || 'auto';
+  try {
+    const translations = await translateLines(texts, target, source);
+    res.json({ translations, target });
+  } catch (err) {
+    if (err?.status === 400) return res.status(400).json({ error: err.message || 'Invalid translation request' });
+    if (err?.status === 429) return res.status(429).json({ error: 'Translation is busy right now. Try again in a moment.' });
+    res.status(502).json({ error: 'Translation service is unavailable right now.' });
+  }
 }));
 
 app.get('/api/artwork', wrap(async (req, res) => {

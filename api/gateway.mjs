@@ -17,6 +17,7 @@ import { getStream } from '../server/stream.mjs';
 import { findArtwork, getLyrics } from '../server/media.mjs';
 import { getProxiedImage } from '../server/imgproxy.mjs';
 import { parseCleanMode, parseHideVideos } from '../server/clean.mjs';
+import { translateLines } from '../server/translate.mjs';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
@@ -53,6 +54,19 @@ function decodeId(raw) {
   } catch {
     return '';
   }
+}
+
+async function readJsonBody(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+  if (typeof req.body === 'string') return req.body.trim() ? JSON.parse(req.body) : {};
+  if (Buffer.isBuffer(req.body)) {
+    const raw = req.body.toString('utf8');
+    return raw.trim() ? JSON.parse(raw) : {};
+  }
+  const chunks = [];
+  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return raw.trim() ? JSON.parse(raw) : {};
 }
 
 async function route(req, res, url) {
@@ -92,6 +106,23 @@ async function route(req, res, url) {
   }
   if (pathname === '/suggest') {
     return sendJson(res, 200, await suggestRich(q, clean, hideVideos), CACHE.suggest);
+  }
+  if (pathname === '/translate') {
+    if (req.method !== 'POST') return sendError(res, 405, 'Method not allowed');
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      return sendError(res, 400, 'Invalid JSON body');
+    }
+    try {
+      const translations = await translateLines(body?.texts, str(body?.target), str(body?.source) || 'auto');
+      return sendJson(res, 200, { translations, target: str(body?.target) }, CACHE.none);
+    } catch (err) {
+      if (err?.status === 400) return sendError(res, 400, err.message || 'Invalid translation request');
+      if (err?.status === 429) return sendError(res, 429, 'Translation is busy right now. Try again in a moment.');
+      return sendError(res, 502, 'Translation service is unavailable right now.');
+    }
   }
   if (pathname === '/lyrics') {
     return sendJson(res, 200, await getLyrics({
@@ -159,7 +190,7 @@ async function route(req, res, url) {
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] || 'Content-Type, Range');
   res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') {
@@ -167,7 +198,7 @@ export default async function handler(req, res) {
     res.end();
     return;
   }
-  if (req.method !== 'GET') return sendError(res, 405, 'Method not allowed');
+  if (req.method !== 'GET' && req.method !== 'POST') return sendError(res, 405, 'Method not allowed');
 
   const url = new URL(req.url || '/', 'http://localhost');
   // `vercel.json` rewrites `/api/:path*` to `/api/gateway?__am_path=:path*`;

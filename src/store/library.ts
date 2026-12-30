@@ -64,6 +64,11 @@ interface LibraryState extends Persisted {
   addManyToPlaylist: (id: string, tracks: Track[]) => number;
   /** Replace the local library with a merged server snapshot (account sync). */
   applySyncedLibrary: (snapshot: LibrarySnapshot) => void;
+  /** Merge CSV-imported liked songs/playlists without deleting existing data. */
+  importCsvData: (
+    liked: Track[],
+    playlists: UserPlaylist[],
+  ) => { likedAdded: number; playlistsAdded: number; playlistsUpdated: number };
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
@@ -187,6 +192,58 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       searchHighlights: snapshot.searchHighlights,
     });
     scheduleSave(get);
+  },
+
+  importCsvData: (liked, playlists) => {
+    let likedAdded = 0;
+    const existingLiked = get().likedSongs;
+    const likedIds = new Set(existingLiked.map((t) => t.id));
+    const freshLiked: Track[] = [];
+    for (const t of liked) {
+      if (!t?.id || likedIds.has(t.id)) continue;
+      likedIds.add(t.id);
+      freshLiked.push({ ...t });
+      likedAdded++;
+    }
+    const nextLiked = [...existingLiked, ...freshLiked].slice(0, MAX_LIKED);
+
+    let playlistsAdded = 0;
+    let playlistsUpdated = 0;
+    const map = new Map(get().playlists.map((p) => [p.id, p]));
+    for (const incoming of playlists) {
+      if (!incoming?.id) continue;
+      const existing = map.get(incoming.id);
+      if (!existing) {
+        map.set(incoming.id, { ...incoming, tracks: incoming.tracks.map((t) => ({ ...t })) });
+        playlistsAdded++;
+        continue;
+      }
+      // Merge tracks without dropping local additions; newer metadata wins.
+      const seen = new Set(existing.tracks.map((t) => t.id));
+      const mergedTracks = [...existing.tracks];
+      for (const t of incoming.tracks) {
+        if (!t?.id || seen.has(t.id)) continue;
+        seen.add(t.id);
+        mergedTracks.push({ ...t });
+      }
+      const newer = (incoming.updatedAt || 0) >= (existing.updatedAt || 0) ? incoming : existing;
+      map.set(incoming.id, {
+        ...existing,
+        name: newer.name || existing.name,
+        description: newer.description ?? existing.description,
+        tracks: mergedTracks,
+        updatedAt: Math.max(existing.updatedAt || 0, incoming.updatedAt || 0),
+      });
+      playlistsUpdated++;
+    }
+    const existingOrder = get().playlists.map((p) => p.id);
+    const nextPlaylists = [
+      ...existingOrder.map((id) => map.get(id)).filter(Boolean) as UserPlaylist[],
+      ...[...map.values()].filter((p) => !existingOrder.includes(p.id)),
+    ];
+    set({ likedSongs: nextLiked, playlists: nextPlaylists });
+    scheduleSave(get);
+    return { likedAdded, playlistsAdded, playlistsUpdated };
   },
 }));
 

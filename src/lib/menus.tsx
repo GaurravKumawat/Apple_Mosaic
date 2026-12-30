@@ -86,7 +86,9 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuI
   ];
 
   // Best Part: trim a song to its favourite section, then replay just that part.
-  const bestPart = useBestPartStore.getState().parts[track.id];
+  const bestPartState = useBestPartStore.getState();
+  const bestPart = bestPartState.parts[track.id];
+  const autoBestPart = !!bestPartState.habits[track.id]?.auto;
   if (bestPart) {
     items.push({
       label: 'Play the Best Part',
@@ -94,6 +96,14 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuI
       hint: `${formatTime(bestPart.start)}–${formatTime(bestPart.end)}`,
       onSelect: () => player.playBestPart(track, { start: bestPart.start, end: bestPart.end }),
     });
+    if (autoBestPart) {
+      items.push({
+        label: 'Disable Auto Best Part',
+        icon: ic(<Sparkles />),
+        hint: 'Starts trimmed automatically',
+        onSelect: () => useBestPartStore.getState().disableAuto(track.id),
+      });
+    }
     items.push({
       label: 'Edit Best Part…',
       icon: ic(<Scissors />),

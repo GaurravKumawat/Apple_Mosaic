@@ -254,3 +254,24 @@ export interface Toast {
   message: string;
   icon?: 'heart' | 'plus' | 'check' | 'info' | 'alert' | 'queue';
 }
+
+/** Signed-in playback state shared between devices for "Continue from …". */
+export interface PlaybackHandoff {
+  trackId: string;
+  trackTitle: string;
+  trackArtist: string;
+  thumbnail: string;
+  progress: number;
+  duration: number;
+  playRange: { trackId: string; start: number; end: number } | null;
+  queue: Track[];
+  index: number;
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  autoplay: boolean;
+  spatialMix: boolean;
+  context: PlayContext | null;
+  autoStart: number;
+  isPlaying: boolean;
+  savedAt: number;
+}

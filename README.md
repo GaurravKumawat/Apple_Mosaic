@@ -98,6 +98,12 @@ create policy "Users can delete own library"
 ```
 
 4. **Account deletion**: run [`scripts/supabase-delete-account.sql`](scripts/supabase-delete-account.sql) once in **SQL Editor → New query**. It creates a `security definer` RPC, `public.delete_my_account()`, granted only to `authenticated`; it deletes `auth.users` for `auth.uid()` (and cascades `public.user_libraries`) so the browser can permanently delete only the signed-in user without any `service_role` key.
+   - **Cross-device handoff**: also run [`scripts/supabase-playback.sql`](scripts/supabase-playback.sql) once to create `public.user_playback` with per-user RLS. Signed-in browsers then sync queue, track, position and active Best Part state and offer “Continue from iPhone at 2:14” on another device. If the table is missing the app silently keeps working without handoff.
+   - **Private Listening**: the Account/profile sheet has an incognito-style toggle (session-scoped). It skips Recently Played, Mosaic Rewrapped stats, Best Part auto-start counts, handoff sync and player localStorage persistence, with a discreet indicator in the sidebar/header.
+   - **Data & Backup**: Settings → Data exports site-owned CSV backups (Liked Songs, Playlists, Best Parts) and imports only CSVs carrying the Apple Mosaic magic/version header and exact column schema; unknown or edited CSVs are rejected.
+   - **Crossfade Studio / Lyrics translation**: Settings → Playback has a 0–12s crossfade slider with presets. The Lyrics view has a Translate button with a language picker, backed by `/api/translate` (same Express and Vercel gateway routes).
+   - **Auto Best Part**: playing the same saved Best Part 3 times enables automatic trimmed starts for that song on normal playback (with a menu option to disable it).
+   - **Mosaic Rewrapped**: local-only listening stats (time, plays, streak, top artists, longest queue, most-replayed Best Parts) are available from the Account/profile sheet and never uploaded.
 5. Copy the **Project URL** and **Publishable key** (or legacy `anon` key) from **Project Settings → API**. Never expose the `secret` / `service_role` key in a `VITE_*` variable.
 
 ### 3. Point Vercel at the backend and Supabase

@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, Loader2, Lock, LogOut, Mail, ShieldCheck, Trash2, User, X,
+  AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, Loader2, Lock, LogOut, Mail, ShieldCheck, Sparkles, Trash2, User, X,
   type LucideIcon,
 } from 'lucide-react';
-import { useUIStore } from '../store/ui';
+import { useUIStore, toast } from '../store/ui';
 import { useAuthStore } from '../store/auth';
+import { usePrivacyStore } from '../store/privacy';
 import { accountDisplayName, accountInitial } from '../lib/user';
 import { confirmDeleteAccount } from '../lib/confirm';
 import { cn } from '../lib/format';
@@ -36,6 +37,47 @@ function Field({
 
 const inputClass =
   'h-11 w-full rounded-[11px] border border-white/[0.1] bg-white/[0.06] px-3 text-[15px] text-white placeholder:text-white/30 transition-colors focus:border-white/25 focus:bg-white/[0.08] focus:outline-none focus:ring-2 focus:ring-white/[0.12]';
+
+function PrivateListeningCard() {
+  const privateListening = usePrivacyStore((s) => s.privateListening);
+  const setPrivateListening = usePrivacyStore((s) => s.setPrivateListening);
+  const toggle = () => {
+    const next = !privateListening;
+    setPrivateListening(next);
+    toast(next ? 'Private Listening on · nothing is recorded' : 'Private Listening off', next ? 'info' : 'check');
+  };
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-[12px] border border-white/[0.08] bg-white/[0.035] px-3.5 py-3">
+      <div className="flex min-w-0 items-start gap-2.5">
+        <EyeOff className={cn('mt-[2px] h-[16px] w-[16px] shrink-0', privateListening ? 'text-accent-soft' : 'text-white/50')} />
+        <div className="min-w-0">
+          <p className="text-[13px] font-medium text-white">Private Listening</p>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-white/45">
+            Incognito mode: skips Recently Played, Rewrapped stats, Best Part habits and device handoff.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={privateListening}
+        aria-label="Private Listening"
+        onClick={toggle}
+        className={cn(
+          'relative h-[28px] w-[46px] shrink-0 rounded-full p-0 transition-colors duration-200',
+          privateListening ? 'bg-accent' : 'bg-white/[0.18]',
+        )}
+      >
+        <span
+          className={cn(
+            'absolute left-[3px] top-[3px] h-[22px] w-[22px] rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.35)] transition-transform duration-200 ease-apple-out',
+            privateListening ? 'translate-x-[18px]' : 'translate-x-0',
+          )}
+        />
+      </button>
+    </div>
+  );
+}
 
 export function AuthModal() {
   const open = useUIStore((s) => s.authOpen);
@@ -253,12 +295,25 @@ export function AuthModal() {
                   <ShieldCheck className="mt-[1px] h-[15px] w-[15px] shrink-0 text-white/55" />
                   <p className="text-[12.5px] leading-relaxed text-white/60">
                     Your liked songs, playlists, recently played tracks and search history sync across every device
-                    signed in to this account. Downloads stay on each device.
+                    signed in to this account. Queue, position and active Best Part also hand off between devices.
+                    Downloads stay on each device.
                   </p>
                 </div>
               </div>
 
-              <div className="mt-4 space-y-2">
+              <div className="mt-3 space-y-2">
+                <PrivateListeningCard />
+                <button
+                  type="button"
+                  onClick={() => useUIStore.getState().setRewrappedOpen(true)}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.045] text-[14px] font-medium text-white/80 transition-colors hover:bg-white/[0.09] hover:text-white active:scale-[0.99]"
+                >
+                  <Sparkles className="h-[15px] w-[15px]" />
+                  Mosaic Rewrapped
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-2">
                 <button
                   type="button"
                   onClick={closeAuth}
@@ -421,6 +476,18 @@ export function AuthModal() {
               <p className="mt-2 text-center text-[11.5px] leading-relaxed text-white/30">
                 This is an Apple Mosaic account, not an Apple ID. Sign-in is secured by Supabase; your password is never stored by this app.
               </p>
+
+              <div className="mt-4 space-y-2">
+                <PrivateListeningCard />
+                <button
+                  type="button"
+                  onClick={() => useUIStore.getState().setRewrappedOpen(true)}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.045] text-[13.5px] font-medium text-white/75 transition-colors hover:bg-white/[0.09] hover:text-white active:scale-[0.99]"
+                >
+                  <Sparkles className="h-[14px] w-[14px]" />
+                  Mosaic Rewrapped
+                </button>
+              </div>
             </>
           )}
         </div>

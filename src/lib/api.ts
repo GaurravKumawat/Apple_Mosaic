@@ -67,6 +67,32 @@ export const api = {
   },
   lyrics: (p: { title: string; artist: string; album?: string; duration?: number; id?: string }) =>
     apiGet<LyricsResult>(`/lyrics?title=${enc(p.title)}&artist=${enc(p.artist)}&album=${enc(p.album || '')}&duration=${p.duration || ''}&id=${enc(p.id || '')}`),
+  translate: async (texts: string[], target: string): Promise<string[]> => {
+    let res: Response;
+    try {
+      res = await fetch(webApiUrl('/api/translate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ texts, target, source: 'auto' }),
+      });
+    } catch {
+      useOfflineStore.getState().markOffline();
+      throw new ApiError('Network unavailable. Check your connection and try again.', 0);
+    }
+    useOfflineStore.getState().markOnline();
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.error) message = data.error;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(message, res.status);
+    }
+    const data = await res.json();
+    return Array.isArray(data?.translations) ? data.translations.map((v: unknown) => String(v ?? '')) : [];
+  },
 };
 
 // ---------------------------------------------------------------------------

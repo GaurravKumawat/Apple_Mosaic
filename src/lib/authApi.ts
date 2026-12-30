@@ -6,6 +6,7 @@
  */
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import type { LibrarySnapshot } from '../store/library';
+import type { PlaybackHandoff } from '../types';
 import {
   getSupabase,
   SUPABASE_ANON_KEY,
@@ -263,6 +264,84 @@ export const authApi = {
     } catch {
       /* local sign-out already succeeded */
     }
+  },
+};
+
+export interface RemotePlaybackRow {
+  deviceId: string;
+  deviceName: string;
+  state: PlaybackHandoff | null;
+  updatedAt: number;
+}
+
+export function isMissingPlaybackTableError(error: unknown): boolean {
+  const e = error as { code?: string; message?: string; details?: string; status?: number } | null;
+  const raw = `${e?.message || ''} ${e?.details || ''}`.toLowerCase();
+  return (
+    e?.code === '42P01' ||
+    e?.code === 'PGRST205' ||
+    /user_playback.*(does not exist|schema cache)|could not find the table.*user_playback/i.test(raw)
+  );
+}
+
+/** Cross-device playback handoff rows (`public.user_playback`, RLS per user). */
+export const playbackApi = {
+  list: async (): Promise<RemotePlaybackRow[]> => {
+    const sb = requireClient();
+    let session;
+    try {
+      session = await currentSession();
+    } catch (err) {
+      if (err instanceof AuthApiError) throw err;
+      throw new AuthApiError('Session expired. Please sign in again.', 401);
+    }
+    let result;
+    try {
+      result = await sb
+        .from('user_playback')
+        .select('device_id, device_name, state, updated_at')
+        .eq('user_id', session.user.id)
+        .order('updated_at', { ascending: false })
+        .limit(12);
+    } catch (err) {
+      throw translateLibraryError(err);
+    }
+    if (result.error) throw translateLibraryError(result.error);
+    const rows = Array.isArray(result.data) ? result.data : [];
+    return rows.map((row: any) => ({
+      deviceId: String(row.device_id || ''),
+      deviceName: String(row.device_name || ''),
+      state: (row.state as PlaybackHandoff | null) || null,
+      updatedAt: Date.parse(row.updated_at || '') || Number(row.state?.savedAt) || 0,
+    }));
+  },
+
+  put: async (deviceId: string, deviceName: string, state: PlaybackHandoff): Promise<void> => {
+    const sb = requireClient();
+    let session;
+    try {
+      session = await currentSession();
+    } catch (err) {
+      if (err instanceof AuthApiError) throw err;
+      throw new AuthApiError('Session expired. Please sign in again.', 401);
+    }
+    const updatedAt = new Date().toISOString();
+    let result;
+    try {
+      result = await sb.from('user_playback').upsert(
+        {
+          user_id: session.user.id,
+          device_id: deviceId,
+          device_name: deviceName,
+          state,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'user_id,device_id' },
+      );
+    } catch (err) {
+      throw translateLibraryError(err);
+    }
+    if (result.error) throw translateLibraryError(result.error);
   },
 };
 

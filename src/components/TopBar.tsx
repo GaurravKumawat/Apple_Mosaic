@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import {
-  Home, LayoutGrid, Library, ListMusic, Menu, Settings, User, X, type LucideIcon,
+  EyeOff, Home, LayoutGrid, Library, ListMusic, Menu, Settings, User, X, type LucideIcon,
 } from 'lucide-react';
 import { BrandMark } from './Logo';
 import { SearchBox } from './SearchBox';
 import { useUIStore } from '../store/ui';
 import { useAuthStore } from '../store/auth';
+import { usePrivacyStore } from '../store/privacy';
 import { accountDisplayName, accountInitial } from '../lib/user';
 import { cn } from '../lib/format';
 
@@ -48,6 +49,7 @@ export function TopBar() {
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
   const openAuth = useUIStore((s) => s.openAuth);
   const user = useAuthStore((s) => s.user);
+  const privateListening = usePrivacyStore((s) => s.privateListening);
 
   useEffect(() => {
     const el = document.getElementById('main-scroll');
@@ -113,25 +115,36 @@ export function TopBar() {
           <BrandMark compact />
         </Link>
 
-        {user ? (
-          <button
-            type="button"
-            aria-label="Account"
-            onClick={signIn}
-            className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-white/40 to-white/15 text-[11px] font-bold text-white ring-1 ring-white/25 active:scale-95"
-          >
-            {accountInitial(user)}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={signIn}
-            className="flex h-7 items-center gap-1 rounded-full bg-white px-3 text-[13px] font-semibold text-black active:scale-95"
-          >
-            <User className="h-[12px] w-[12px]" strokeWidth={2.6} />
-            Sign In
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {privateListening && (
+            <span
+              title="Private Listening on"
+              aria-label="Private Listening on"
+              className="grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-black/35 text-accent-soft backdrop-blur-md"
+            >
+              <EyeOff className="h-[14px] w-[14px]" />
+            </span>
+          )}
+          {user ? (
+            <button
+              type="button"
+              aria-label="Account"
+              onClick={signIn}
+              className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-white/40 to-white/15 text-[11px] font-bold text-white ring-1 ring-white/25 active:scale-95"
+            >
+              {accountInitial(user)}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={signIn}
+              className="flex h-7 items-center gap-1 rounded-full bg-white px-3 text-[13px] font-semibold text-black active:scale-95"
+            >
+              <User className="h-[12px] w-[12px]" strokeWidth={2.6} />
+              Sign In
+            </button>
+          )}
+        </div>
       </header>
 
       {open &&
@@ -179,6 +192,12 @@ export function TopBar() {
                 </div>
 
                 <div className="shrink-0 space-y-2 border-t border-white/[0.08] p-4 pb-[max(1rem,var(--safe-bottom))]">
+                  {privateListening && (
+                    <div className="flex items-center gap-2 rounded-[10px] border border-white/10 bg-black/25 px-3 py-2 text-[12px] text-accent-soft">
+                      <EyeOff className="h-[14px] w-[14px]" />
+                      Private Listening on · nothing is recorded
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={openSettings}
