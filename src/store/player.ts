@@ -1710,9 +1710,11 @@ function wireDeck(el: HTMLAudioElement) {
       crossfadeFailedForLoad !== loadToken
     ) {
       const ni = resolveNextIndex(s);
-      // Repeat-one restarts the same deck via handleEnded; never blend a track
-      // into itself (this also keeps Best Part repeat-one looping the clip).
-      if (ni != null && ni !== s.index) {
+      // A repeating full song can still crossfade into its own restart (the two
+      // fixed decks make that seamless). A repeating Best Part must instead
+      // loop strictly inside its trim via handleEnded, so never self-blend it.
+      const selfBlendAllowed = !activeRange;
+      if (ni != null && (ni !== s.index || selfBlendAllowed)) {
         const nxt = s.queue[ni];
         if (nxt) {
           const xfSec = outgoingCrossfadeMs(nxt, activeRange, dur) / 1000;
@@ -1974,12 +1976,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
     resetMix();
+    // Keep the listener's existing queue after this Best Part so the clip can
+    // still crossfade into a next song. With nothing queued it stays a single
+    // bounded clip and stops cleanly at the trim end.
+    const rest = (st.queue || []).filter((t) => t && t.id && t.id !== track.id);
     set({
-      queue: [{ ...track }],
+      queue: [{ ...track }, ...rest],
       index: 0,
       autoStart: -1,
       playRange: range,
-      context,
+      context: rest.length ? st.context || context : context,
       error: null,
     });
     persistNow();
