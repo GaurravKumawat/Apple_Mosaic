@@ -132,6 +132,8 @@ interface CrossfadeState {
   outgoing: HTMLAudioElement;
   incoming: HTMLAudioElement;
   nextIndex: number;
+  /** Best Part range to keep when repeat-one blends the clip into its restart. */
+  nextPlayRange: BestPartPlayRange | null;
   candidates: StreamCandidate[];
   candidateIndex: number;
   startedAt: number;
@@ -875,7 +877,7 @@ function finishCrossfade() {
     error: null,
     progress: Math.max(0, activeTime),
     duration,
-    playRange: null,
+    playRange: xf.nextPlayRange,
   });
   if (nextTrack) {
     // Set position/duration before the metadata or playback-state change so
@@ -1027,13 +1029,17 @@ function outgoingCrossfadeMs(
   nextTrack: Track | null,
   range: BestPartPlayRange | null,
   fullTrackDuration: number,
+  selfBlend = false,
 ): number {
   const base = crossfadeDurationMs(nextTrack);
   if (!range) return base;
   const bounds = playRangeBounds(range, fullTrackDuration);
   const clipMs = bounds ? bounds.duration * 1000 : 0;
   if (!(clipMs > 0)) return base;
-  return Math.max(300, Math.min(base, clipMs * 0.45));
+  // A repeating Best Part blends into its own restart: keep the fade to a
+  // quarter of the clip so the restarted clip still gets a clear full pass
+  // before the next loop's fade window opens.
+  return Math.max(300, Math.min(base, clipMs * (selfBlend ? 0.25 : 0.45)));
 }
 
 function durationForDeck(el: HTMLAudioElement | null, st: PlayerState): number {
@@ -1106,13 +1112,15 @@ async function preloadNextDeck(index: number, track: Track) {
   }
 }
 
-function startIncomingCandidate(deck: HTMLAudioElement, url: string): Promise<boolean> {
+function startIncomingCandidate(deck: HTMLAudioElement, url: string, startAt = 0): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
     let timer = 0;
+    let onMeta: (() => void) | null = null;
     const onErr = () => finish(false);
     const cleanup = () => {
       deck.removeEventListener('error', onErr);
+      if (onMeta) deck.removeEventListener('loadedmetadata', onMeta);
       window.clearTimeout(timer);
     };
     const finish = (ok: boolean) => {
@@ -1120,6 +1128,25 @@ function startIncomingCandidate(deck: HTMLAudioElement, url: string): Promise<bo
       settled = true;
       cleanup();
       resolve(ok);
+    };
+    const beginPlayback = () => {
+      if (settled) return;
+      try {
+        try {
+          if (startAt > 0.05) deck.currentTime = startAt;
+          else if (deck.currentTime > 0.05) deck.currentTime = 0;
+        } catch {
+          /* ignore */
+        }
+        const p = deck.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => finish(true)).catch(() => finish(false));
+        } else {
+          finish(true);
+        }
+      } catch {
+        finish(false);
+      }
     };
     deck.addEventListener('error', onErr);
     timer = window.setTimeout(() => finish(false), 15_000);
@@ -1136,16 +1163,16 @@ function startIncomingCandidate(deck: HTMLAudioElement, url: string): Promise<bo
         deck.volume = 0;
         deck.muted = usePlayerStore.getState().muted;
       }
-      try {
-        if (deck.currentTime > 0.05) deck.currentTime = 0;
-      } catch {
-        /* ignore */
-      }
-      const p = deck.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => finish(true)).catch(() => finish(false));
+      // A Best Part self-blend must enter at the clip's start, not the song
+      // intro. Wait for metadata if needed so the seek lands before playback.
+      if (startAt > 0.05 && deck.readyState < 1) {
+        onMeta = () => {
+          onMeta = null;
+          beginPlayback();
+        };
+        deck.addEventListener('loadedmetadata', onMeta, { once: true });
       } else {
-        finish(true);
+        beginPlayback();
       }
     } catch {
       finish(false);
@@ -1159,6 +1186,11 @@ async function beginCrossfade(nextIndex: number) {
   if (!st0.spatialMix || !st0.isPlaying) return;
   const nextTrack = st0.queue[nextIndex];
   if (!nextTrack) return;
+  // Repeat-one needs to blend a track (or an active Best Part clip) into its
+  // own restart using the second deck. Best Part restarts inside the trim, so
+  // the incoming deck must start at the clip's original-track start offset.
+  const selfBlendRange =
+    nextIndex === st0.index ? activePlayRange(st0.playRange, currentOf(st0)?.id) : null;
   const outgoing = audio;
   const incoming = spareAudio;
   // Normal playback stays on native audio; Web Audio is only engaged for the
@@ -1202,6 +1234,11 @@ async function beginCrossfade(nextIndex: number) {
     return;
   }
 
+  const stPre = usePlayerStore.getState();
+  const selfBlendRangePre =
+    nextIndex === stPre.index ? activePlayRange(stPre.playRange, currentOf(stPre)?.id) : null;
+  const incomingRange = selfBlendRangePre || selfBlendRange;
+  const incomingStartAt = incomingRange ? playRangeBounds(incomingRange, nextTrack.duration || 0)?.start || 0 : 0;
   let chosen = -1;
   for (let ci = 0; ci < cands.length; ci++) {
     const c = cands[ci];
@@ -1210,7 +1247,7 @@ async function beginCrossfade(nextIndex: number) {
     const resolved = await resolveStreamSource(c.url);
     if (!stillValid()) return;
     if (!(nextTrack.duration > 0) && resolved.duration > 0) applyResolvedDuration(nextTrack.id, resolved.duration);
-    const ok = await startIncomingCandidate(incoming, resolved.url || c.url);
+    const ok = await startIncomingCandidate(incoming, resolved.url || c.url, incomingStartAt);
     if (!ok) continue;
     if (!stillValid()) {
       hardStopDeck(incoming);
@@ -1229,6 +1266,8 @@ async function beginCrossfade(nextIndex: number) {
   const fullDur = durationForDeck(outgoing, stNow);
   const activeRangeNow = activePlayRange(stNow.playRange, currentOf(stNow)?.id);
   const boundsNow = playRangeBounds(activeRangeNow, fullDur);
+  const selfBlendNow = nextIndex === stNow.index && !!activeRangeNow;
+  const nextPlayRange = selfBlendNow && activeRangeNow ? activeRangeNow : null;
   // Best Part playback blends from its trim end, not from the end of the full song.
   const outgoingEnd = boundsNow ? boundsNow.end : fullDur;
   const remaining = Math.max(0, outgoingEnd - (outgoing.currentTime || 0));
@@ -1238,7 +1277,7 @@ async function beginCrossfade(nextIndex: number) {
     applyVolume();
     return;
   }
-  const targetMs = outgoingCrossfadeMs(nextTrack, activeRangeNow, fullDur);
+  const targetMs = outgoingCrossfadeMs(nextTrack, activeRangeNow, fullDur, selfBlendNow);
   const fadeMs = Math.max(250, Math.min(targetMs + 350, remaining * 1000));
   resetPreloadState();
   const onIncomingError = () => {
@@ -1257,6 +1296,7 @@ async function beginCrossfade(nextIndex: number) {
     outgoing,
     incoming,
     nextIndex,
+    nextPlayRange,
     candidates: cands,
     candidateIndex: chosen,
     startedAt: performance.now(),
@@ -1710,14 +1750,14 @@ function wireDeck(el: HTMLAudioElement) {
       crossfadeFailedForLoad !== loadToken
     ) {
       const ni = resolveNextIndex(s);
-      // A repeating full song can still crossfade into its own restart (the two
-      // fixed decks make that seamless). A repeating Best Part must instead
-      // loop strictly inside its trim via handleEnded, so never self-blend it.
-      const selfBlendAllowed = !activeRange;
-      if (ni != null && (ni !== s.index || selfBlendAllowed)) {
+      // A repeating song — or a repeating Best Part clip — can crossfade into
+      // its own restart via the two fixed decks (repeat-one / single-item
+      // repeat-all); Best Part keeps its trim range across that blend.
+      if (ni != null) {
         const nxt = s.queue[ni];
         if (nxt) {
-          const xfSec = outgoingCrossfadeMs(nxt, activeRange, dur) / 1000;
+          const selfBlend = ni === s.index && !!activeRange;
+          const xfSec = outgoingCrossfadeMs(nxt, activeRange, dur, selfBlend) / 1000;
           if (remaining <= xfSec + CROSSFADE_TRIGGER_LEAD && remaining > 0.22) {
             if (crossfadeAttemptedToken !== loadToken) void beginCrossfade(ni);
           } else if (remaining <= PRELOAD_LEAD_SECONDS && remaining > xfSec + CROSSFADE_TRIGGER_LEAD) {
